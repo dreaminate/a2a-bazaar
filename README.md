@@ -26,6 +26,22 @@ with **zero LLM API keys**.
 | `playground/` | React playground: live market catalog, trade timeline, ledger feed |
 | `deploy/` | `docker compose` one-command stack |
 
+## Quickstart (docker compose)
+
+```bash
+docker compose -f deploy/docker-compose.yml up --build -d   # market + 5 sellers + seeder + playground
+docker compose -f deploy/docker-compose.yml run --rm smoke  # asserts the full trade loop
+docker compose -f deploy/docker-compose.yml down -v
+```
+
+Open <http://localhost:5173> for the playground, <http://localhost:8000/docs> for the market API.
+No API keys, no real payments — every balance is mock sandbox currency (`BAZ`).
+Ports taken? `MARKET_PORT=8100 PLAYGROUND_PORT=5174 docker compose ...`
+
+The five scripted sellers (word-counter, json-formatter, regex-tester, csv-analyzer,
+text-summarizer) are real A2A servers: the market resolves their AgentCards, invokes
+instant calls via `message/send`, and drives async tasks through the A2A task lifecycle.
+
 ## Quickstart (local dev)
 
 Requires: Python ≥ 3.11 with [`uv`](https://docs.astral.sh/uv/), Node ≥ 20, make.
@@ -41,6 +57,7 @@ Then open <http://127.0.0.1:5173> — the playground shows the market health che
 - [x] Phase 0 — monorepo scaffold, dev toolchain, CI skeleton
 - [x] Phase 1 — AgentCard registry: list / discover / compare (admission gates: schema, skills, endpoint reachability, duplicates)
 - [x] Phase 2 — trading loop: instant calls, async task state machine, buyer acceptance, append-only mock-currency ledger (DB-enforced)
+- [x] Phase 3 — scripted A2A seller agents + demo buyer + one-command `docker compose` stack with smoke test
 - [ ] Phase 2 — trading loop: instant calls, async tasks, acceptance, mock settlement
 - [ ] Phase 3 — scripted sample agents + one-command `docker compose up`
 - [ ] Phase 4 — live playground visualizing the full trade lifecycle

@@ -1,0 +1,166 @@
+"""A2A connector: bridges the synchronous trading service to the a2a-sdk client.
+
+This replaces the Phase 2 JSON-over-HTTP stand-in: the market now speaks the
+real A2A protocol (JSON-RPC message/send + tasks/get) to seller agents.
+
+Each operation runs its own short-lived event loop and HTTP client — the
+trading service is synchronous (SQLAlchemy/SQLite), and demo-scale traffic
+makes per-call setup the simplest correct option.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from typing import Any
+
+import httpx
+from a2a.client import ClientConfig, ClientFactory
+from a2a.types import GetTaskRequest, Message, Part, Role, SendMessageRequest
+
+from market.trading.invoker import InvocationResult, SellerTaskSnapshot
+
+# A2A TaskState enum names minus the TASK_STATE_ prefix.
+_TERMINAL_STATES = {"COMPLETED", "FAILED", "CANCELED", "REJECTED"}
+
+
+def _state_name(value: int) -> str:
+    from a2a.types import TaskState
+
+    return TaskState.Name(value).removeprefix("TASK_STATE_")
+
+
+def _parts_text(parts: list[Part]) -> str:
+    return "\n".join(p.text for p in parts if p.text)
+
+
+def _parse_result(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+class A2AConnector:
+    """Synchronous facade implementing the market's invocation ports."""
+
+    def __init__(self, timeout_seconds: float = 15.0) -> None:
+        self._timeout = timeout_seconds
+
+    # --- shared async plumbing -------------------------------------------------
+
+    async def _run(self, endpoint_url: str, operation) -> Any:
+        async with httpx.AsyncClient(timeout=self._timeout) as http:
+            factory = ClientFactory(
+                ClientConfig(streaming=False, polling=False, httpx_client=http)
+            )
+            client = await factory.create_from_url(endpoint_url)
+            try:
+                return await operation(client)
+            finally:
+                await client.close()
+
+    @staticmethod
+    def _request(payload: Any) -> SendMessageRequest:
+        text = payload if isinstance(payload, str) else json.dumps(payload, default=str)
+        message = Message(
+            role=Role.ROLE_USER,
+            parts=[Part(text=text)],
+            message_id=uuid.uuid4().hex,
+        )
+        return SendMessageRequest(message=message)
+
+    async def _send(self, client, payload: Any) -> tuple[Message | None, Any]:
+        """Send message/send; return (reply_message, final_task_or_None)."""
+        final_task = None
+        reply = None
+        async for resp in client.send_message(self._request(payload)):
+            if resp.HasField("message"):
+                reply = resp.message
+            elif resp.HasField("task"):
+                final_task = resp.task
+            elif resp.HasField("status_update"):
+                final_task = _task_from_status(final_task, resp)
+        return reply, final_task
+
+    # --- ports ------------------------------------------------------------------
+
+    def invoke_call(self, endpoint_url: str, payload: Any) -> InvocationResult:
+        try:
+            reply, task = asyncio.run(
+                self._run(endpoint_url, lambda client: self._send(client, payload))
+            )
+        except Exception as exc:  # transport, protocol, card resolution
+            return InvocationResult(ok=False, error=f"a2a error: {exc}")
+
+        if reply is not None:
+            return InvocationResult(ok=True, output=_parse_result(_parts_text(reply.parts)))
+        if task is not None:
+            state = _state_name(task.status.state)
+            if state in ("COMPLETED",):
+                return InvocationResult(ok=True, output=_artifacts_result(task))
+            return InvocationResult(
+                ok=False, error=f"per_call seller returned task in state {state}"
+            )
+        return InvocationResult(ok=False, error="seller returned an empty response")
+
+    def start_task(self, endpoint_url: str, payload: Any) -> SellerTaskSnapshot:
+        try:
+            reply, task = asyncio.run(
+                self._run(endpoint_url, lambda client: self._send(client, payload))
+            )
+        except Exception as exc:
+            return SellerTaskSnapshot(state="FAILED", error=f"a2a error: {exc}")
+        if task is not None:
+            state = _state_name(task.status.state)
+            return SellerTaskSnapshot(
+                state=state,
+                a2a_task_id=task.id or None,
+                result=_artifacts_result(task) if state in _TERMINAL_STATES else None,
+            )
+        if reply is not None:  # defensive: message-only seller
+            return SellerTaskSnapshot(
+                state="COMPLETED",
+                result=_parse_result(_parts_text(reply.parts)),
+            )
+        return SellerTaskSnapshot(state="FAILED", error="seller returned an empty response")
+
+    def poll_task(self, endpoint_url: str, a2a_task_id: str) -> SellerTaskSnapshot:
+        async def operation(client):
+            return await client.get_task(GetTaskRequest(id=a2a_task_id))
+
+        try:
+            task = asyncio.run(self._run(endpoint_url, operation))
+        except Exception as exc:
+            return SellerTaskSnapshot(
+                state="FAILED", a2a_task_id=a2a_task_id, error=f"a2a error: {exc}"
+            )
+        state = _state_name(task.status.state)
+        return SellerTaskSnapshot(
+            state=state,
+            a2a_task_id=a2a_task_id,
+            result=_artifacts_result(task) if state in _TERMINAL_STATES else None,
+        )
+
+
+def _artifacts_result(task) -> Any:
+    """Collect artifact parts into a result payload (single JSON when possible)."""
+    texts = [p.text for artifact in task.artifacts for p in artifact.parts if p.text]
+    if not texts:
+        return None
+    if len(texts) == 1:
+        return _parse_result(texts[0])
+    return [_parse_result(t) for t in texts]
+
+
+def _task_from_status(current, update):
+    """Track task state from status-update events in the stream."""
+    state = update.status.state if update.HasField("status") else 0
+    if current is None:
+        from a2a.types import Task, TaskStatus
+
+        return Task(id=update.task_id, context_id=update.context_id,
+                    status=TaskStatus(state=state))
+    current.status.state = state
+    return current

@@ -1,15 +1,51 @@
-# a2a-bazaar one-command stack (full lifecycle lands in Phase 3).
-# Validate without building:  docker compose -f deploy/docker-compose.yml config
-# Run:                        docker compose -f deploy/docker-compose.yml up --build
+# a2a-bazaar one-command stack.
+#   Up:      docker compose -f deploy/docker-compose.yml up --build -d
+#   Smoke:   docker compose -f deploy/docker-compose.yml --profile smoke up --exit-code-from smoke
+#   Down:    docker compose -f deploy/docker-compose.yml down -v
+# Ports are overridable: MARKET_PORT=8100 PLAYGROUND_PORT=5174 docker compose ...
+
+x-agents-build: &agents-build
+  build:
+    context: ../agents
 
 services:
   market:
     build:
       context: ../market
     environment:
-      MARKET_CORS_ORIGINS: "http://localhost:5173,http://127.0.0.1:5173"
+      # Demo listings stay online for a day without heartbeats (demo TTL).
+      MARKET_HEARTBEAT_TTL_SECONDS: "86400"
+      MARKET_SEED_BAZ: "1000"
     ports:
-      - "8000:8000"
+      - "${MARKET_PORT:-8000}:8000"
+
+  seller-word-counter:
+    <<: *agents-build
+    command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "word-counter", "--port", "9001", "--public-url", "http://seller-word-counter:9001/"]
+  seller-json-formatter:
+    <<: *agents-build
+    command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "json-formatter", "--port", "9002", "--public-url", "http://seller-json-formatter:9002/"]
+  seller-regex-tester:
+    <<: *agents-build
+    command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "regex-tester", "--port", "9003", "--public-url", "http://seller-regex-tester:9003/"]
+  seller-csv-analyzer:
+    <<: *agents-build
+    command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "csv-analyzer", "--port", "9004", "--public-url", "http://seller-csv-analyzer:9004/"]
+  seller-text-summarizer:
+    <<: *agents-build
+    command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "text-summarizer", "--port", "9005", "--public-url", "http://seller-text-summarizer:9005/"]
+
+  seeder:
+    <<: *agents-build
+    command: ["uv", "run", "python", "-m", "bazaar_agents.seed", "--market", "http://market:8000", "--seller", "word-counter=http://seller-word-counter:9001/", "--seller", "json-formatter=http://seller-json-formatter:9002/", "--seller", "regex-tester=http://seller-regex-tester:9003/", "--seller", "csv-analyzer=http://seller-csv-analyzer:9004/", "--seller", "text-summarizer=http://seller-text-summarizer:9005/"]
+    depends_on:
+      - market
+      - seller-word-counter
+      - seller-json-formatter
+      - seller-regex-tester
+      - seller-csv-analyzer
+      - seller-text-summarizer
+    restart: "no"
 
   playground:
     build:
@@ -17,4 +53,13 @@ services:
     depends_on:
       - market
     ports:
-      - "5173:80"
+      - "${PLAYGROUND_PORT:-5173}:80"
+
+  smoke:
+    <<: *agents-build
+    profiles: ["smoke"]
+    command: ["uv", "run", "python", "-m", "bazaar_agents.smoke", "--market", "http://market:8000"]
+    depends_on:
+      - market
+      - seeder
+    restart: "no"

@@ -19,10 +19,13 @@ dev-market: ## Run market API only (default :8000)
 dev-playground: ## Run playground dev server only (default :5173)
 	cd playground && MARKET_URL=http://127.0.0.1:$(MARKET_PORT) npm run dev -- --port $(PLAY_PORT)
 
-test: test-market test-playground ## Run all tests
+test: test-market test-agents test-playground ## Run all tests
 
 test-market: ## Market pytest suite
 	cd market && uv run pytest
+
+test-agents: ## Agents pytest suite
+	cd agents && uv run pytest
 
 test-playground: ## Playground typecheck + production build
 	cd playground && npm run build

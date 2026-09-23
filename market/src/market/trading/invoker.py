@@ -1,13 +1,14 @@
-"""Seller-agent invocation port for the instant-call path.
+"""Seller-agent invocation ports.
 
-Phase 2 ships the port plus a plain JSON-over-HTTP implementation so the
-trading loop is testable end to end; Phase 3 replaces the HTTP transport
-with the a2a-sdk client speaking the A2A protocol to the scripted agents.
+`AgentInvoker` covers the instant-call path; task connectors additionally
+implement `start_task`/`poll_task` (see `a2a_connector.A2AConnector` for the
+real A2A implementation). `SellerTaskSnapshot` is the market-side view of a
+seller's A2A task.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import httpx
@@ -20,15 +21,30 @@ class InvocationResult:
     error: str | None = None
 
 
+@dataclass(frozen=True)
+class SellerTaskSnapshot:
+    """What the market needs to know about a seller-side A2A task."""
+
+    state: str  # SUBMITTED | WORKING | COMPLETED | FAILED | CANCELED | REJECTED
+    a2a_task_id: str | None = None
+    result: Any = None
+    error: str | None = None
+
+
 class AgentInvoker(Protocol):
     def invoke_call(self, endpoint_url: str, payload: Any) -> InvocationResult: ...
 
 
-class HttpxInvoker:
-    """POST the payload to the seller endpoint; expect {ok, output} JSON.
+class TaskConnector(Protocol):
+    def start_task(self, endpoint_url: str, payload: Any) -> SellerTaskSnapshot: ...
 
-    The transport shape is a v0.1 stand-in for the A2A protocol call that
-    Phase 3 wires in; the trading loop only depends on the port above.
+    def poll_task(self, endpoint_url: str, a2a_task_id: str) -> SellerTaskSnapshot: ...
+
+
+class HttpxInvoker:
+    """Legacy Phase 2 stand-in transport; kept for reference and local tests.
+
+    The market uses `A2AConnector` (real A2A protocol) by default now.
     """
 
     def __init__(self, timeout_seconds: float) -> None:
@@ -55,11 +71,31 @@ class HttpxInvoker:
 
 @dataclass
 class FakeInvoker:
-    """Test double with a settable verdict, mirroring FakeProber."""
+    """Test double with settable verdicts for calls and scripted task states."""
 
     result: InvocationResult | None = None
+    task_start: SellerTaskSnapshot = field(
+        default_factory=lambda: SellerTaskSnapshot(
+            state="SUBMITTED", a2a_task_id="fake-task-1"
+        )
+    )
+    task_polls: list[SellerTaskSnapshot] = field(
+        default_factory=lambda: [
+            SellerTaskSnapshot(
+                state="COMPLETED", a2a_task_id="fake-task-1", result={"done": True}
+            )
+        ]
+    )
 
     def invoke_call(self, endpoint_url: str, payload: Any) -> InvocationResult:
         if self.result is not None:
             return self.result
         return InvocationResult(ok=True, output={"echo": payload})
+
+    def start_task(self, endpoint_url: str, payload: Any) -> SellerTaskSnapshot:
+        return self.task_start
+
+    def poll_task(self, endpoint_url: str, a2a_task_id: str) -> SellerTaskSnapshot:
+        if self.task_polls:
+            return self.task_polls.pop(0)
+        return SellerTaskSnapshot(state="COMPLETED", a2a_task_id=a2a_task_id)

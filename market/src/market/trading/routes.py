@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from market.timeutil import utcnow
 from market.trading import service
-from market.trading.invoker import AgentInvoker
+from market.trading.invoker import AgentInvoker, TaskConnector
 from market.trading.ledger import (
     account_balance,
     append_entry,
@@ -41,6 +41,10 @@ def get_session(request: Request) -> Iterator[Session]:
 
 
 def get_invoker(request: Request) -> AgentInvoker:
+    return request.app.state.invoker
+
+
+def get_connector(request: Request) -> TaskConnector:
     return request.app.state.invoker
 
 
@@ -108,9 +112,19 @@ def create_call(
 def create_task(
     payload: TaskCreate,
     session: Session = Depends(get_session),
+    connector: TaskConnector = Depends(get_connector),
     seed_baz: int = Depends(get_seed_baz),
 ) -> TradeView:
-    return service.create_task(session, payload, seed_baz=seed_baz)
+    return service.create_task(session, payload, connector, seed_baz=seed_baz)
+
+
+@router.post("/trades/tasks/{trade_id}/poll", response_model=TradeView)
+def poll_task(
+    trade_id: str,
+    session: Session = Depends(get_session),
+    connector: TaskConnector = Depends(get_connector),
+) -> TradeView:
+    return service.poll_task(session, trade_id, connector)
 
 
 @router.post("/trades/tasks/{trade_id}/events", response_model=TradeView)

@@ -54,6 +54,9 @@ class Trade(Base):
     input_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Seller-side A2A task binding (per_task trades driven via tasks/get).
+    seller_task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    seller_endpoint: Mapped[str | None] = mapped_column(String(500), nullable=True)
     accept_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -12,7 +12,8 @@ from market.registry.prober import EndpointProber, HttpxEndpointProber
 from market.registry.routes import registry_error_handler
 from market.registry.routes import router as registry_router
 from market.registry.service import RegistryError
-from market.trading.invoker import AgentInvoker, HttpxInvoker
+from market.trading.a2a_connector import A2AConnector
+from market.trading.invoker import AgentInvoker
 from market.trading.ledger import install_money_gates
 from market.trading.routes import router as trading_router
 from market.trading.routes import trading_error_handler
@@ -48,7 +49,7 @@ def create_app(
     app.state.settings = settings
     app.state.session = SessionFactory(make_session_factory(engine))
     app.state.prober = prober or HttpxEndpointProber(settings.probe_timeout_seconds)
-    app.state.invoker = invoker or HttpxInvoker(settings.probe_timeout_seconds)
+    app.state.invoker = invoker or A2AConnector(timeout_seconds=15.0)
 
     @app.get("/")
     def root() -> dict[str, str]:

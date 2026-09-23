@@ -5,7 +5,7 @@ description = "a2a-bazaar market core: an A2A-protocol capability marketplace re
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 dependencies = [
-    "a2a-sdk>=0.2.0",
+    "a2a-sdk[http-server]>=1.1.5",
     "fastapi>=0.115.0",
     "pydantic>=2.9.0",
     "sqlalchemy>=2.0.0",

@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from market.registry.models import Listing
 from market.registry.service import LISTING_DELISTED
 from market.timeutil import as_utc, utcnow
-from market.trading.invoker import AgentInvoker
+from market.trading.invoker import AgentInvoker, TaskConnector
 from market.trading.ledger import account_balance, append_entry
 from market.trading.models import TASK_TRANSITIONS, Trade
 from market.trading.schemas import (
@@ -182,11 +182,12 @@ def create_call(
 def create_task(
     session: Session,
     payload: TaskCreate,
+    connector: TaskConnector,
     *,
     seed_baz: int,
     now: datetime | None = None,
 ) -> TradeView:
-    """Async path: hold funds, park the task as submitted until seller events arrive."""
+    """Async path: hold funds, start a real A2A task at the seller, track it."""
     now = now or utcnow()
     listing = _get_active_listing(session, payload.listing_id)
     if listing.pricing_model != "per_task":
@@ -207,7 +208,75 @@ def create_task(
         input_payload=payload.input,
         now=now,
     )
+
+    snapshot = connector.start_task(listing.endpoint_url, payload.input)
+    trade.updated_at = now
+    if snapshot.state in ("FAILED", "CANCELED", "REJECTED") or snapshot.error:
+        # The task never started: fail the trade and refund the hold.
+        trade.status = "failed"
+        trade.error = snapshot.error or f"seller task entered {snapshot.state}"
+        _refund(session, trade, memo="seller task failed to start", now=now)
+        return _trade_view(trade)
+
+    trade.seller_task_id = snapshot.a2a_task_id
+    trade.seller_endpoint = listing.endpoint_url
+    if snapshot.state == "COMPLETED":
+        _transition(trade, "working")
+        trade.status = "completed"
+        trade.result_json = _dump(snapshot.result)
+    elif snapshot.state == "WORKING":
+        _transition(trade, "working")
+    # SUBMITTED (or any other live state): the trade stays parked as
+    # "submitted" until a poll or a seller event advances it.
     return _trade_view(trade)
+
+
+def poll_task(
+    session: Session,
+    trade_id: str,
+    connector: TaskConnector,
+    *,
+    now: datetime | None = None,
+) -> TradeView:
+    """Ask the seller's A2A task for its state and mirror it into the trade."""
+    now = now or utcnow()
+    trade = _get_trade(session, trade_id)
+    if trade.kind != "task":
+        raise TradingError("not_a_task", f"trade '{trade_id}' is a {trade.kind}", 409)
+    if trade.status in ("accepted", "rejected"):
+        raise TradingError(
+            "invalid_transition", f"task '{trade_id}' is already {trade.status}", 409
+        )
+    if not trade.seller_task_id or not trade.seller_endpoint:
+        raise TradingError(
+            "task_not_connected",
+            f"task '{trade_id}' has no seller-side A2A task to poll",
+            409,
+        )
+
+    snapshot = connector.poll_task(trade.seller_endpoint, trade.seller_task_id)
+    trade.updated_at = now
+    if snapshot.state in ("COMPLETED", "FAILED", "CANCELED", "REJECTED"):
+        if trade.status == "submitted":
+            _transition(trade, "working")
+        _transition(trade, "completed")
+        if snapshot.state == "COMPLETED":
+            trade.result_json = _dump(snapshot.result)
+        else:
+            # Seller-side failure surfaces as a deliverable the buyer can reject
+            # (refund) rather than silently vanishing funds.
+            trade.result_json = _dump(
+                {"seller_status": snapshot.state, "detail": snapshot.error}
+            )
+    elif snapshot.state == "WORKING" and trade.status == "submitted":
+        _transition(trade, "working")
+    return _trade_view(trade)
+
+
+def _dump(value: object) -> str | None:
+    if value is None:
+        return None
+    return json.dumps(value, ensure_ascii=False, default=str)
 
 
 def _transition(trade: Trade, new_status: str) -> None:
@@ -391,5 +460,6 @@ __all__ = [
     "create_task",
     "get_trade",
     "list_trades",
+    "poll_task",
     "reject_task",
 ]
