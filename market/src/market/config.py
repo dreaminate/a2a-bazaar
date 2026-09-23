@@ -1,7 +1,7 @@
 """Runtime settings for the market service.
 
-Kept intentionally tiny for the Phase 0 skeleton; later phases grow this
-into typed configuration for the registry, trading, and ledger modules.
+Money in a2a-bazaar is permanently mock sandbox accounting (`BAZ`);
+no real payment rails exist or will be wired in.
 """
 
 from __future__ import annotations
@@ -22,6 +22,9 @@ class Settings:
     # All money in a2a-bazaar is mock sandbox currency. Never a real balance.
     currency: str = "BAZ"
     cors_origins: tuple[str, ...] = _DEFAULT_CORS_ORIGINS
+    db_url: str = "sqlite:///market.db"
+    probe_timeout_seconds: float = 2.0
+    heartbeat_ttl_seconds: float = 120.0
 
 
 def get_settings() -> Settings:
@@ -36,4 +39,11 @@ def get_settings() -> Settings:
         host=os.environ.get("MARKET_HOST", Settings.host),
         port=int(os.environ.get("MARKET_PORT", Settings.port)),
         cors_origins=cors_origins,
+        db_url=os.environ.get("MARKET_DB_URL", Settings.db_url),
+        probe_timeout_seconds=float(
+            os.environ.get("MARKET_PROBE_TIMEOUT_SECONDS", Settings.probe_timeout_seconds),
+        ),
+        heartbeat_ttl_seconds=float(
+            os.environ.get("MARKET_HEARTBEAT_TTL_SECONDS", Settings.heartbeat_ttl_seconds),
+        ),
     )

@@ -39,7 +39,7 @@ Then open <http://127.0.0.1:5173> — the playground shows the market health che
 ## Roadmap to v0.1
 
 - [x] Phase 0 — monorepo scaffold, dev toolchain, CI skeleton
-- [ ] Phase 1 — AgentCard registry: list / discover / compare
+- [x] Phase 1 — AgentCard registry: list / discover / compare (admission gates: schema, skills, endpoint reachability, duplicates)
 - [ ] Phase 2 — trading loop: instant calls, async tasks, acceptance, mock settlement
 - [ ] Phase 3 — scripted sample agents + one-command `docker compose up`
 - [ ] Phase 4 — live playground visualizing the full trade lifecycle

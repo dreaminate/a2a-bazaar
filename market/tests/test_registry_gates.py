@@ -1,0 +1,124 @@
+"""Adversarial gate tests: a known-bad submission must be rejected.
+
+Each test plants one specific bad card/payload shape and asserts the
+matching gate catches it with a stable machine-readable error code.
+"""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from tests.conftest import make_card, make_payload
+
+
+def error_code(resp) -> str:
+    assert resp.status_code >= 400, f"unexpected success: {resp.text}"
+    return resp.json()["error"]["code"]
+
+
+def test_missing_capabilities_rejected(client: TestClient) -> None:
+    resp = client.post("/listings", json=make_payload(make_card(capabilities=None)))
+    assert resp.status_code == 422
+    assert error_code(resp) == "missing_capabilities"
+
+
+def test_zero_skills_rejected(client: TestClient) -> None:
+    resp = client.post("/listings", json=make_payload(make_card(skills=[])))
+    assert resp.status_code == 422
+    assert error_code(resp) == "missing_skills"
+
+
+def test_skill_missing_description_rejected(client: TestClient) -> None:
+    bad_skill = {"id": "translate", "name": "Translate"}
+    resp = client.post("/listings", json=make_payload(make_card(skills=[bad_skill])))
+    assert resp.status_code == 422
+    assert error_code(resp) == "invalid_skill"
+
+
+def test_missing_endpoint_rejected(client: TestClient) -> None:
+    resp = client.post("/listings", json=make_payload(make_card(supportedInterfaces=[])))
+    assert resp.status_code == 422
+    assert error_code(resp) == "missing_endpoint"
+
+
+def test_non_http_endpoint_url_rejected(client: TestClient) -> None:
+    card = make_card(supportedInterfaces=[{"url": "ftp://not-an-agent"}])
+    resp = client.post("/listings", json=make_payload(card))
+    assert resp.status_code == 422
+    assert error_code(resp) == "missing_endpoint"
+
+
+def test_unknown_card_field_rejected(client: TestClient) -> None:
+    card = make_card()
+    card["totallyBogusField"] = 1
+    resp = client.post("/listings", json=make_payload(card))
+    assert resp.status_code == 422
+    assert error_code(resp) == "invalid_agent_card"
+
+
+def test_endpoint_unreachable_rejected(client: TestClient, fake_prober) -> None:
+    fake_prober.reachable = False
+    resp = client.post("/listings", json=make_payload())
+    assert resp.status_code == 400
+    assert error_code(resp) == "endpoint_unreachable"
+    assert fake_prober.probed == ["http://seller-1.test/"]
+
+
+def test_duplicate_active_listing_rejected(client: TestClient) -> None:
+    first = client.post("/listings", json=make_payload())
+    assert first.status_code == 201
+    second = client.post("/listings", json=make_payload(make_card(name="clone")))
+    assert second.status_code == 409
+    assert error_code(second) == "duplicate_listing"
+
+
+def test_zero_price_rejected(client: TestClient) -> None:
+    resp = client.post("/listings", json=make_payload(amount=0))
+    assert resp.status_code == 422
+
+
+def test_non_baz_currency_rejected(client: TestClient) -> None:
+    # Mock-money invariant: only sandbox BAZ may ever appear.
+    resp = client.post("/listings", json=make_payload(currency="USD"))
+    assert resp.status_code == 422
+
+
+def test_delisted_listing_invisible_everywhere(client: TestClient) -> None:
+    listing_id = client.post("/listings", json=make_payload()).json()["id"]
+
+    resp = client.post(f"/listings/{listing_id}/delist")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "delisted"
+
+    # Search must not show it, detail reports it gone.
+    assert client.get("/listings").json()["total"] == 0
+    assert client.get("/listings").json()["items"] == []
+    detail = client.get(f"/listings/{listing_id}")
+    assert detail.status_code == 410
+    assert error_code(detail) == "listing_delisted"
+
+    # Second delist is a conflict, heartbeat is refused.
+    assert client.post(f"/listings/{listing_id}/delist").status_code == 409
+    hb = client.post(f"/listings/{listing_id}/heartbeat")
+    assert hb.status_code == 409
+    assert error_code(hb) == "listing_delisted"
+
+
+def test_delisted_endpoint_may_relist(client: TestClient) -> None:
+    first = client.post("/listings", json=make_payload()).json()
+    client.post(f"/listings/{first['id']}/delist")
+    second = client.post("/listings", json=make_payload())
+    assert second.status_code == 201
+    assert second.json()["id"] != first["id"]
+    assert client.get("/listings").json()["total"] == 1
+
+
+def test_unknown_listing_not_found(client: TestClient) -> None:
+    for method, path in (
+        ("get", "/listings/does-not-exist"),
+        ("post", "/listings/does-not-exist/delist"),
+        ("post", "/listings/does-not-exist/heartbeat"),
+    ):
+        resp = getattr(client, method)(path)
+        assert resp.status_code == 404
+        assert error_code(resp) == "listing_not_found"

@@ -7,9 +7,17 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from market import __version__
 from market.config import Settings, get_settings
+from market.db import SessionFactory, create_all, make_engine, make_session_factory
+from market.registry.prober import EndpointProber, HttpxEndpointProber
+from market.registry.routes import registry_error_handler
+from market.registry.routes import router as registry_router
+from market.registry.service import RegistryError
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    prober: EndpointProber | None = None,
+) -> FastAPI:
     settings = settings or get_settings()
     app = FastAPI(
         title="a2a-bazaar market",
@@ -27,6 +35,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
 
+    engine = make_engine(settings)
+    create_all(engine)  # idempotent; v0.1 ships without a migration tool
+    app.state.settings = settings
+    app.state.session = SessionFactory(make_session_factory(engine))
+    app.state.prober = prober or HttpxEndpointProber(settings.probe_timeout_seconds)
+
     @app.get("/")
     def root() -> dict[str, str]:
         return {
@@ -40,6 +54,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def healthz() -> dict[str, str]:
         return {"status": "ok", "service": "a2a-bazaar-market"}
 
+    app.include_router(registry_router)
+    app.add_exception_handler(RegistryError, registry_error_handler)
     return app
 
 

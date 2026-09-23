@@ -4,30 +4,23 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from market.main import create_app
 
-
-def make_client() -> TestClient:
-    return TestClient(create_app())
-
-
-def test_healthz_ok() -> None:
-    resp = make_client().get("/healthz")
+def test_healthz_ok(client: TestClient) -> None:
+    resp = client.get("/healthz")
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
     assert body["service"] == "a2a-bazaar-market"
 
 
-def test_root_advertises_mock_currency() -> None:
-    body = make_client().get("/").json()
+def test_root_advertises_mock_currency(client: TestClient) -> None:
+    body = client.get("/").json()
     # Money must always be advertised as the mock sandbox currency.
     assert body["currency"] == "BAZ"
     assert body["service"] == "a2a-bazaar-market"
 
 
-def test_cors_allowed_for_playground_dev_origin() -> None:
-    client = make_client()
+def test_cors_allowed_for_playground_dev_origin(client: TestClient) -> None:
     resp = client.options(
         "/healthz",
         headers={

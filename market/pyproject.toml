@@ -8,6 +8,7 @@ dependencies = [
     "a2a-sdk>=0.2.0",
     "fastapi>=0.115.0",
     "pydantic>=2.9.0",
+    "sqlalchemy>=2.0.0",
     "uvicorn[standard]>=0.32.0",
 ]
 
@@ -36,3 +37,7 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.flake8-bugbear]
+# fastapi.Depends()/Query() as default arguments is the canonical FastAPI pattern.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]
