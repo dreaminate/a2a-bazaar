@@ -58,6 +58,7 @@ Then open <http://127.0.0.1:5173> — the playground shows the market health che
 - [x] Phase 1 — AgentCard registry: list / discover / compare (admission gates: schema, skills, endpoint reachability, duplicates)
 - [x] Phase 2 — trading loop: instant calls, async task state machine, buyer acceptance, append-only mock-currency ledger (DB-enforced)
 - [x] Phase 3 — scripted A2A seller agents + demo buyer + one-command `docker compose` stack with smoke test
+- [x] Phase 4 — live playground: catalog, trade timeline, ledger feed, agent status, and a one-click full-trade demo
 - [ ] Phase 2 — trading loop: instant calls, async tasks, acceptance, mock settlement
 - [ ] Phase 3 — scripted sample agents + one-command `docker compose up`
 - [ ] Phase 4 — live playground visualizing the full trade lifecycle
