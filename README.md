@@ -40,6 +40,7 @@ Then open <http://127.0.0.1:5173> — the playground shows the market health che
 
 - [x] Phase 0 — monorepo scaffold, dev toolchain, CI skeleton
 - [x] Phase 1 — AgentCard registry: list / discover / compare (admission gates: schema, skills, endpoint reachability, duplicates)
+- [x] Phase 2 — trading loop: instant calls, async task state machine, buyer acceptance, append-only mock-currency ledger (DB-enforced)
 - [ ] Phase 2 — trading loop: instant calls, async tasks, acceptance, mock settlement
 - [ ] Phase 3 — scripted sample agents + one-command `docker compose up`
 - [ ] Phase 4 — live playground visualizing the full trade lifecycle

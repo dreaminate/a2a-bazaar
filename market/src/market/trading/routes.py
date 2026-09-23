@@ -1,0 +1,178 @@
+"""HTTP surface for trading, accounts, and the ledger."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from market.timeutil import utcnow
+from market.trading import service
+from market.trading.invoker import AgentInvoker
+from market.trading.ledger import (
+    account_balance,
+    append_entry,
+    list_entries,
+    verify_ledger,
+)
+from market.trading.schemas import (
+    AcceptRequest,
+    AccountView,
+    CallCreate,
+    LedgerEntryView,
+    LedgerListResponse,
+    RejectRequest,
+    TaskCreate,
+    TaskEvent,
+    TradeListResponse,
+    TradeView,
+    VerifyResponse,
+)
+from market.trading.service import TradingError
+
+router = APIRouter()
+
+
+def get_session(request: Request) -> Iterator[Session]:
+    yield from request.app.state.session()
+
+
+def get_invoker(request: Request) -> AgentInvoker:
+    return request.app.state.invoker
+
+
+def get_seed_baz(request: Request) -> int:
+    return request.app.state.settings.seed_baz
+
+
+async def trading_error_handler(_: Request, exc: TradingError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.http_status,
+        content={"error": {"code": exc.code, "message": exc.message}},
+    )
+
+
+class AccountCreate(BaseModel):
+    ref: str = Field(min_length=1, max_length=100)
+    amount: int = Field(gt=0)
+
+
+def _account_view(session: Session, ref: str) -> AccountView:
+    return AccountView(
+        ref=ref,
+        kind="buyer",
+        balance=account_balance(session, "buyer", ref),
+        currency="BAZ",
+    )
+
+
+@router.post("/accounts", response_model=AccountView, status_code=201)
+def seed_account(
+    payload: AccountCreate, request: Request, session: Session = Depends(get_session)
+) -> AccountView:
+    if account_balance(session, "buyer", payload.ref) > 0:
+        raise TradingError(
+            "account_exists", f"buyer '{payload.ref}' already holds funds", 409
+        )
+    append_entry(
+        session,
+        entry_type="mint",
+        amount=payload.amount,
+        debit=("issuer", "mint"),
+        credit=("buyer", payload.ref),
+        memo=f"explicit seed for '{payload.ref}'",
+        now=utcnow(),
+    )
+    return _account_view(session, payload.ref)
+
+
+@router.get("/accounts/{ref}", response_model=AccountView)
+def account_detail(ref: str, session: Session = Depends(get_session)) -> AccountView:
+    return _account_view(session, ref)
+
+
+@router.post("/trades/calls", response_model=TradeView, status_code=201)
+def create_call(
+    payload: CallCreate,
+    session: Session = Depends(get_session),
+    invoker: AgentInvoker = Depends(get_invoker),
+    seed_baz: int = Depends(get_seed_baz),
+) -> TradeView:
+    return service.create_call(session, payload, invoker, seed_baz=seed_baz)
+
+
+@router.post("/trades/tasks", response_model=TradeView, status_code=201)
+def create_task(
+    payload: TaskCreate,
+    session: Session = Depends(get_session),
+    seed_baz: int = Depends(get_seed_baz),
+) -> TradeView:
+    return service.create_task(session, payload, seed_baz=seed_baz)
+
+
+@router.post("/trades/tasks/{trade_id}/events", response_model=TradeView)
+def task_event(
+    trade_id: str, payload: TaskEvent, session: Session = Depends(get_session)
+) -> TradeView:
+    return service.apply_task_event(session, trade_id, payload)
+
+
+@router.post("/trades/tasks/{trade_id}/accept", response_model=TradeView)
+def accept(
+    trade_id: str, payload: AcceptRequest, session: Session = Depends(get_session)
+) -> TradeView:
+    return service.accept_task(session, trade_id, payload)
+
+
+@router.post("/trades/tasks/{trade_id}/reject", response_model=TradeView)
+def reject(
+    trade_id: str, payload: RejectRequest, session: Session = Depends(get_session)
+) -> TradeView:
+    return service.reject_task(session, trade_id, payload)
+
+
+@router.get("/trades", response_model=TradeListResponse)
+def list_trades(
+    session: Session = Depends(get_session),
+    limit: int = Query(200, ge=1, le=1000),
+) -> TradeListResponse:
+    views = service.list_trades(session, limit=limit)
+    return TradeListResponse(items=views, total=len(views))
+
+
+@router.get("/trades/{trade_id}", response_model=TradeView)
+def trade_detail(trade_id: str, session: Session = Depends(get_session)) -> TradeView:
+    return service.get_trade(session, trade_id)
+
+
+@router.get("/ledger", response_model=LedgerListResponse)
+def ledger(
+    session: Session = Depends(get_session),
+    limit: int = Query(200, ge=1, le=1000),
+) -> LedgerListResponse:
+    entries = list_entries(session, limit=limit)
+    items = [
+        LedgerEntryView(
+            seq=e.seq,
+            id=e.id,
+            entry_type=e.entry_type,
+            currency=e.currency,
+            amount=e.amount,
+            trade_id=e.trade_id,
+            debit=f"{e.debit_kind}:{e.debit_ref}",
+            credit=f"{e.credit_kind}:{e.credit_ref}",
+            memo=e.memo,
+            created_at=e.created_at,
+        )
+        for e in entries
+    ]
+    return LedgerListResponse(items=items, total=len(items))
+
+
+@router.get("/ledger/verify", response_model=VerifyResponse)
+def ledger_verify(session: Session = Depends(get_session)) -> VerifyResponse:
+    report = verify_ledger(session)
+    return VerifyResponse(**report.as_dict())

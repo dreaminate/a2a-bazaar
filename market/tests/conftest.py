@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from market.config import Settings
 from market.main import create_app
 from market.registry.prober import FakeProber
+from market.trading.invoker import FakeInvoker
 
 
 @pytest.fixture
@@ -18,9 +19,14 @@ def fake_prober() -> FakeProber:
 
 
 @pytest.fixture
-def app(tmp_path, fake_prober):
+def fake_invoker() -> FakeInvoker:
+    return FakeInvoker()
+
+
+@pytest.fixture
+def app(tmp_path, fake_prober, fake_invoker):
     settings = Settings(db_url=f"sqlite:///{tmp_path}/market-test.db")
-    return create_app(settings, prober=fake_prober)
+    return create_app(settings, prober=fake_prober, invoker=fake_invoker)
 
 
 @pytest.fixture

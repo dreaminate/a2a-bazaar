@@ -12,11 +12,17 @@ from market.registry.prober import EndpointProber, HttpxEndpointProber
 from market.registry.routes import registry_error_handler
 from market.registry.routes import router as registry_router
 from market.registry.service import RegistryError
+from market.trading.invoker import AgentInvoker, HttpxInvoker
+from market.trading.ledger import install_money_gates
+from market.trading.routes import router as trading_router
+from market.trading.routes import trading_error_handler
+from market.trading.service import TradingError
 
 
 def create_app(
     settings: Settings | None = None,
     prober: EndpointProber | None = None,
+    invoker: AgentInvoker | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     app = FastAPI(
@@ -37,9 +43,12 @@ def create_app(
 
     engine = make_engine(settings)
     create_all(engine)  # idempotent; v0.1 ships without a migration tool
+    install_money_gates(engine)  # append-only triggers + per-trade uniqueness
+    app.state.engine = engine
     app.state.settings = settings
     app.state.session = SessionFactory(make_session_factory(engine))
     app.state.prober = prober or HttpxEndpointProber(settings.probe_timeout_seconds)
+    app.state.invoker = invoker or HttpxInvoker(settings.probe_timeout_seconds)
 
     @app.get("/")
     def root() -> dict[str, str]:
@@ -55,7 +64,9 @@ def create_app(
         return {"status": "ok", "service": "a2a-bazaar-market"}
 
     app.include_router(registry_router)
+    app.include_router(trading_router)
     app.add_exception_handler(RegistryError, registry_error_handler)
+    app.add_exception_handler(TradingError, trading_error_handler)
     return app
 
 

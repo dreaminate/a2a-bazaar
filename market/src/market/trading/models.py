@@ -1,0 +1,96 @@
+"""SQLAlchemy models for trades and the append-only mock-currency ledger."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+
+from market.db import Base
+from market.timeutil import utcnow
+
+# --- Trade lifecycle -------------------------------------------------------
+# call:  pending -> succeeded | failed            (terminal)
+# task:  submitted -> working -> (input_required -> working) -> completed
+#        completed -> accepted | rejected         (terminal)
+
+CALL_STATUSES = ("pending", "succeeded", "failed")
+TASK_STATUSES = (
+    "submitted",
+    "working",
+    "input_required",
+    "completed",
+    "accepted",
+    "rejected",
+)
+TERMINAL_STATUSES = ("succeeded", "failed", "accepted", "rejected")
+
+# Allowed forward transitions; anything else is an invalid jump.
+TASK_TRANSITIONS: dict[str, set[str]] = {
+    "submitted": {"working"},
+    "working": {"input_required", "completed"},
+    "input_required": {"working"},
+    "completed": {"accepted", "rejected"},
+    "accepted": set(),
+    "rejected": set(),
+}
+
+
+class Trade(Base):
+    __tablename__ = "trades"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(10))  # call | task
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    listing_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("listings.id"), index=True
+    )
+    buyer_ref: Mapped[str] = mapped_column(String(100), index=True)
+    # Price snapshot at trade creation; later listing edits don't touch open trades.
+    pricing_model: Mapped[str] = mapped_column(String(20))
+    price_amount: Mapped[int] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(8))
+    input_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    accept_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# --- Ledger ----------------------------------------------------------------
+# Append-only double-entry records in mock sandbox currency (BAZ).
+#   mint    : issuer -> buyer        (seed grant)
+#   hold    : buyer  -> escrow(t)    (funds frozen at trade creation)
+#   settle  : escrow(t) -> seller    (only after acceptance / call success)
+#   refund  : escrow(t) -> buyer     (rejection or failed call)
+# UPDATE and DELETE are rejected by database triggers (see ledger.install_money_gates);
+# one hold / one settle / one refund per trade are enforced by partial unique indexes.
+
+ENTRY_TYPES = ("mint", "hold", "settle", "refund")
+ACCOUNT_KINDS = ("buyer", "seller", "escrow", "issuer")
+
+
+class LedgerEntry(Base):
+    __tablename__ = "ledger_entries"
+    __table_args__ = (
+        # Same account cannot be both sides of one entry.
+        UniqueConstraint("seq", name="uq_ledger_seq"),
+        Index("ix_ledger_debit_ref", "debit_ref"),
+        Index("ix_ledger_credit_ref", "credit_ref"),
+    )
+
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[str] = mapped_column(String(32), unique=True)
+    entry_type: Mapped[str] = mapped_column(String(10))
+    currency: Mapped[str] = mapped_column(String(8))
+    amount: Mapped[int] = mapped_column(Integer)
+    trade_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    debit_kind: Mapped[str] = mapped_column(String(10))
+    debit_ref: Mapped[str] = mapped_column(String(100))
+    credit_kind: Mapped[str] = mapped_column(String(10))
+    credit_ref: Mapped[str] = mapped_column(String(100))
+    memo: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -1,0 +1,395 @@
+"""Trading business rules: calls, tasks, acceptance, settlement discipline.
+
+Money rules enforced here (each adversarially tested):
+- Funds are held (frozen) at trade creation; no hold, no trade.
+- Tasks settle ONLY after buyer acceptance; calls settle only after a
+  successful seller invocation.
+- Every trade settles or refunds at most once (backed by DB unique indexes).
+- Buyer balances never go negative (insufficient funds -> rejected trade).
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from market.registry.models import Listing
+from market.registry.service import LISTING_DELISTED
+from market.timeutil import as_utc, utcnow
+from market.trading.invoker import AgentInvoker
+from market.trading.ledger import account_balance, append_entry
+from market.trading.models import TASK_TRANSITIONS, Trade
+from market.trading.schemas import (
+    AcceptRequest,
+    CallCreate,
+    RejectRequest,
+    TaskCreate,
+    TaskEvent,
+    TradeView,
+)
+
+
+class TradingError(Exception):
+    def __init__(self, code: str, message: str, http_status: int) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.http_status = http_status
+
+
+def _buyer_account(ref: str) -> tuple[str, str]:
+    return ("buyer", ref)
+
+
+def _seller_account(listing_id: str) -> tuple[str, str]:
+    return ("seller", f"listing:{listing_id}")
+
+
+def _escrow_account(trade_id: str) -> tuple[str, str]:
+    return ("escrow", trade_id)
+
+
+def _get_trade(session: Session, trade_id: str) -> Trade:
+    trade = session.get(Trade, trade_id)
+    if trade is None:
+        raise TradingError("trade_not_found", f"no trade '{trade_id}'", 404)
+    return trade
+
+
+def _get_active_listing(session: Session, listing_id: str) -> Listing:
+    listing = session.get(Listing, listing_id)
+    if listing is None:
+        raise TradingError("listing_not_found", f"no listing '{listing_id}'", 404)
+    if listing.status == LISTING_DELISTED:
+        raise TradingError(
+            "listing_delisted", f"listing '{listing_id}' is delisted", 410
+        )
+    return listing
+
+
+def _ensure_buyer_funded(
+    session: Session, buyer_ref: str, price: int, *, seed_baz: int, now: datetime
+) -> None:
+    """Auto-seed new buyers with mock currency, then check spending room."""
+    balance = account_balance(session, *_buyer_account(buyer_ref))
+    if balance == 0 and seed_baz > 0:
+        append_entry(
+            session,
+            entry_type="mint",
+            amount=seed_baz,
+            debit=("issuer", "mint"),
+            credit=_buyer_account(buyer_ref),
+            memo=f"auto-seed for new buyer '{buyer_ref}'",
+            now=now,
+        )
+        balance = seed_baz
+    if balance < price:
+        raise TradingError(
+            "insufficient_funds",
+            f"buyer '{buyer_ref}' has {balance} BAZ available, trade costs {price} BAZ",
+            422,
+        )
+
+
+def _new_trade(
+    session: Session,
+    *,
+    kind: str,
+    status: str,
+    listing: Listing,
+    buyer_ref: str,
+    input_payload: object,
+    now: datetime,
+) -> Trade:
+    trade = Trade(
+        id=uuid.uuid4().hex,
+        kind=kind,
+        status=status,
+        listing_id=listing.id,
+        buyer_ref=buyer_ref,
+        pricing_model=listing.pricing_model,
+        price_amount=listing.price_amount,
+        currency=listing.currency,
+        input_json=json.dumps(input_payload, ensure_ascii=False, default=str),
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(trade)
+    session.flush()
+    try:
+        append_entry(
+            session,
+            entry_type="hold",
+            amount=listing.price_amount,
+            debit=_buyer_account(buyer_ref),
+            credit=_escrow_account(trade.id),
+            trade_id=trade.id,
+            memo=f"hold for {kind} trade on listing {listing.id}",
+            now=now,
+        )
+    except IntegrityError as exc:  # pragma: no cover - hold_once backstop
+        raise TradingError("already_held", f"trade '{trade.id}' already holds funds", 409) from exc
+    return trade
+
+
+def create_call(
+    session: Session,
+    payload: CallCreate,
+    invoker: AgentInvoker,
+    *,
+    seed_baz: int,
+    now: datetime | None = None,
+) -> TradeView:
+    """Instant path: hold -> invoke seller -> settle on success / refund on failure."""
+    now = now or utcnow()
+    listing = _get_active_listing(session, payload.listing_id)
+    if listing.pricing_model != "per_call":
+        raise TradingError(
+            "pricing_model_mismatch",
+            f"listing '{listing.id}' is priced per_task; use the task endpoint",
+            409,
+        )
+    _ensure_buyer_funded(
+        session, payload.buyer_ref, listing.price_amount, seed_baz=seed_baz, now=now
+    )
+    trade = _new_trade(
+        session,
+        kind="call",
+        status="pending",
+        listing=listing,
+        buyer_ref=payload.buyer_ref,
+        input_payload=payload.input,
+        now=now,
+    )
+
+    result = invoker.invoke_call(listing.endpoint_url, payload.input)
+    trade.updated_at = now
+    if result.ok:
+        trade.status = "succeeded"
+        trade.result_json = json.dumps(result.output, ensure_ascii=False, default=str)
+        _settle(session, trade, memo="instant call succeeded", now=now)
+    else:
+        trade.status = "failed"
+        trade.error = result.error
+        _refund(session, trade, memo="instant call failed", now=now)
+    return _trade_view(trade)
+
+
+def create_task(
+    session: Session,
+    payload: TaskCreate,
+    *,
+    seed_baz: int,
+    now: datetime | None = None,
+) -> TradeView:
+    """Async path: hold funds, park the task as submitted until seller events arrive."""
+    now = now or utcnow()
+    listing = _get_active_listing(session, payload.listing_id)
+    if listing.pricing_model != "per_task":
+        raise TradingError(
+            "pricing_model_mismatch",
+            f"listing '{listing.id}' is priced per_call; use the call endpoint",
+            409,
+        )
+    _ensure_buyer_funded(
+        session, payload.buyer_ref, listing.price_amount, seed_baz=seed_baz, now=now
+    )
+    trade = _new_trade(
+        session,
+        kind="task",
+        status="submitted",
+        listing=listing,
+        buyer_ref=payload.buyer_ref,
+        input_payload=payload.input,
+        now=now,
+    )
+    return _trade_view(trade)
+
+
+def _transition(trade: Trade, new_status: str) -> None:
+    allowed = TASK_TRANSITIONS.get(trade.status, set())
+    if new_status not in allowed:
+        raise TradingError(
+            "invalid_transition",
+            f"task '{trade.id}' cannot move {trade.status} -> {new_status}; "
+            f"allowed: {sorted(allowed) if allowed else ['<terminal>']}",
+            409,
+        )
+    trade.status = new_status
+
+
+def apply_task_event(
+    session: Session,
+    trade_id: str,
+    event: TaskEvent,
+    *,
+    now: datetime | None = None,
+) -> TradeView:
+    """Seller-side push: started (-> working) or completed (with result)."""
+    now = now or utcnow()
+    trade = _get_trade(session, trade_id)
+    if trade.kind != "task":
+        raise TradingError("not_a_task", f"trade '{trade_id}' is a {trade.kind}", 409)
+    if event.type == "started":
+        _transition(trade, "working")
+    elif event.type == "completed":
+        # Strict machine: completed is only legal from working (no jumps).
+        _transition(trade, "completed")
+        trade.result_json = json.dumps(event.result, ensure_ascii=False, default=str)
+    trade.updated_at = now
+    return _trade_view(trade)
+
+
+def _require_buyer(trade: Trade, buyer_ref: str | None) -> None:
+    if buyer_ref is not None and buyer_ref != trade.buyer_ref:
+        raise TradingError(
+            "wrong_buyer",
+            f"trade '{trade.id}' belongs to buyer '{trade.buyer_ref}'",
+            403,
+        )
+
+
+def accept_task(
+    session: Session,
+    trade_id: str,
+    request: AcceptRequest,
+    *,
+    now: datetime | None = None,
+) -> TradeView:
+    """Buyer acceptance is the ONLY settle path for tasks."""
+    now = now or utcnow()
+    trade = _get_trade(session, trade_id)
+    _require_buyer(trade, request.buyer_ref)
+    if trade.kind != "task":
+        raise TradingError("not_a_task", f"trade '{trade_id}' is a {trade.kind}", 409)
+    _transition(trade, "accepted")
+    trade.accept_note = request.note
+    trade.updated_at = now
+    _settle(session, trade, memo="buyer accepted delivery", now=now)
+    return _trade_view(trade)
+
+
+def reject_task(
+    session: Session,
+    trade_id: str,
+    request: RejectRequest,
+    *,
+    now: datetime | None = None,
+) -> TradeView:
+    now = now or utcnow()
+    trade = _get_trade(session, trade_id)
+    _require_buyer(trade, request.buyer_ref)
+    if trade.kind != "task":
+        raise TradingError("not_a_task", f"trade '{trade_id}' is a {trade.kind}", 409)
+    _transition(trade, "rejected")
+    trade.reject_reason = request.reason
+    trade.updated_at = now
+    _refund(session, trade, memo="buyer rejected delivery", now=now)
+    return _trade_view(trade)
+
+
+def _settle(session: Session, trade: Trade, *, memo: str, now: datetime) -> None:
+    # Settlement discipline: only accepted tasks and succeeded calls may settle.
+    if trade.status not in ("accepted", "succeeded"):
+        raise TradingError(
+            "settle_not_allowed",
+            f"trade '{trade.id}' is {trade.status}; settle requires "
+            "buyer acceptance (tasks) or a successful call",
+            409,
+        )
+    listing = session.get(Listing, trade.listing_id)
+    seller = _seller_account(trade.listing_id)
+    try:
+        append_entry(
+            session,
+            entry_type="settle",
+            amount=trade.price_amount,
+            debit=_escrow_account(trade.id),
+            credit=seller,
+            trade_id=trade.id,
+            memo=f"{memo} (listing {listing.id if listing else trade.listing_id})",
+            now=now,
+        )
+    except IntegrityError as exc:
+        raise TradingError(
+            "already_settled", f"trade '{trade.id}' is already settled", 409
+        ) from exc
+
+
+def _refund(session: Session, trade: Trade, *, memo: str, now: datetime) -> None:
+    # Refund discipline: only rejected tasks and failed calls may refund.
+    if trade.status not in ("rejected", "failed"):
+        raise TradingError(
+            "refund_not_allowed",
+            f"trade '{trade.id}' is {trade.status}; refund requires "
+            "buyer rejection (tasks) or a failed call",
+            409,
+        )
+    try:
+        append_entry(
+            session,
+            entry_type="refund",
+            amount=trade.price_amount,
+            debit=_escrow_account(trade.id),
+            credit=_buyer_account(trade.buyer_ref),
+            trade_id=trade.id,
+            memo=memo,
+            now=now,
+        )
+    except IntegrityError as exc:
+        raise TradingError(
+            "already_refunded", f"trade '{trade.id}' is already refunded", 409
+        ) from exc
+
+
+def get_trade(session: Session, trade_id: str) -> TradeView:
+    return _trade_view(_get_trade(session, trade_id))
+
+
+def list_trades(session: Session, *, limit: int = 200) -> list[TradeView]:
+    trades = session.query(Trade).order_by(Trade.created_at.desc()).limit(limit)
+    return [_trade_view(t) for t in trades]
+
+
+def _trade_view(trade: Trade) -> TradeView:
+    def parse(raw: str | None) -> object:
+        if raw is None:
+            return None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return raw
+
+    return TradeView(
+        id=trade.id,
+        kind=trade.kind,  # type: ignore[arg-type]
+        status=trade.status,
+        listing_id=trade.listing_id,
+        buyer_ref=trade.buyer_ref,
+        pricing_model=trade.pricing_model,
+        price_amount=trade.price_amount,
+        currency=trade.currency,
+        input=parse(trade.input_json),
+        result=parse(trade.result_json),
+        error=trade.error,
+        accept_note=trade.accept_note,
+        reject_reason=trade.reject_reason,
+        created_at=as_utc(trade.created_at),
+        updated_at=as_utc(trade.updated_at),
+    )
+
+
+__all__ = [
+    "TradingError",
+    "accept_task",
+    "apply_task_event",
+    "create_call",
+    "create_task",
+    "get_trade",
+    "list_trades",
+    "reject_task",
+]

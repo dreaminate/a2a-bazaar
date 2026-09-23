@@ -25,6 +25,8 @@ class Settings:
     db_url: str = "sqlite:///market.db"
     probe_timeout_seconds: float = 2.0
     heartbeat_ttl_seconds: float = 120.0
+    # Mock-currency seed granted to a buyer account on first use.
+    seed_baz: int = 1000
 
 
 def get_settings() -> Settings:
@@ -46,4 +48,5 @@ def get_settings() -> Settings:
         heartbeat_ttl_seconds=float(
             os.environ.get("MARKET_HEARTBEAT_TTL_SECONDS", Settings.heartbeat_ttl_seconds),
         ),
+        seed_baz=max(0, int(os.environ.get("MARKET_SEED_BAZ", Settings.seed_baz))),
     )

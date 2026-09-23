@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlparse
 
@@ -17,7 +17,7 @@ from google.protobuf.json_format import MessageToDict, ParseDict, ParseError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from market.registry.models import Listing, utcnow
+from market.registry.models import Listing
 from market.registry.prober import EndpointProber
 from market.registry.schemas import (
     ListingCreate,
@@ -25,6 +25,7 @@ from market.registry.schemas import (
     PricingView,
     SkillView,
 )
+from market.timeutil import as_utc, utcnow
 
 LISTING_ACTIVE = "active"
 LISTING_DELISTED = "delisted"
@@ -108,13 +109,6 @@ def _validate_card_gates(card: AgentCard) -> list[str]:
     return urls
 
 
-def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        # SQLite returns naive datetimes; we always write UTC.
-        return value.replace(tzinfo=UTC)
-    return value
-
-
 def _listing_view(row: Listing, *, online: bool) -> ListingView:
     card = ParseDict(json.loads(row.card_json), AgentCard())
     skills = [
@@ -140,8 +134,8 @@ def _listing_view(row: Listing, *, online: bool) -> ListingView:
         ),
         status=row.status,  # type: ignore[arg-type]
         online=online,
-        created_at=_as_utc(row.created_at),
-        last_seen_at=_as_utc(row.last_seen_at),
+        created_at=as_utc(row.created_at),
+        last_seen_at=as_utc(row.last_seen_at),
     )
 
 
@@ -207,7 +201,7 @@ def register_listing(
 
 
 def _is_online(row: Listing, now: datetime, ttl_seconds: float) -> bool:
-    return (now - _as_utc(row.last_seen_at)).total_seconds() <= ttl_seconds
+    return (now - as_utc(row.last_seen_at)).total_seconds() <= ttl_seconds
 
 
 def search_listings(
