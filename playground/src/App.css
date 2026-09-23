@@ -1,0 +1,63 @@
+.shell {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 48px 24px 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+h1 {
+  font-size: 28px;
+  margin: 0;
+}
+
+.accent {
+  color: #f5b544;
+}
+
+.tagline {
+  color: #9aa4b8;
+  margin: 8px 0 0;
+}
+
+.card {
+  border: 1px solid #232a38;
+  border-radius: 12px;
+  background: #11151f;
+  padding: 20px 24px;
+}
+
+.card h2 {
+  margin: 0 0 12px;
+  font-size: 16px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #9aa4b8;
+}
+
+.card[data-state="up"] {
+  border-color: #1f6f43;
+}
+
+.card[data-state="down"] {
+  border-color: #8a3038;
+}
+
+.card.muted {
+  opacity: 0.85;
+}
+
+.card ul {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.8;
+}
+
+code {
+  background: #0b0e14;
+  border: 1px solid #232a38;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 0.9em;
+}

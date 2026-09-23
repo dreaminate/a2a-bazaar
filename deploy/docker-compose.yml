@@ -1,0 +1,20 @@
+# a2a-bazaar one-command stack (full lifecycle lands in Phase 3).
+# Validate without building:  docker compose -f deploy/docker-compose.yml config
+# Run:                        docker compose -f deploy/docker-compose.yml up --build
+
+services:
+  market:
+    build:
+      context: ../market
+    environment:
+      MARKET_CORS_ORIGINS: "http://localhost:5173,http://127.0.0.1:5173"
+    ports:
+      - "8000:8000"
+
+  playground:
+    build:
+      context: ../playground
+    depends_on:
+      - market
+    ports:
+      - "5173:80"
