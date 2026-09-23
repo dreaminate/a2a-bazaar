@@ -1,0 +1,147 @@
+<div align="center">
+
+# 🧭 a2a-bazaar（集市）
+
+**让 Agent 之间做成生意。**
+
+基于 [A2A 协议](https://a2a-protocol.org)的能力市场参考实现，附可视化 Playground。
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2ea44f.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-3776ab.svg)](market/pyproject.toml)
+[![React 19](https://img.shields.io/badge/playground-React%2019-149eca.svg)](playground/package.json)
+[![a2a-sdk](https://img.shields.io/badge/A2A-a2a--sdk%20v1-8f6fe8.svg)](https://pypi.org/project/a2a-sdk)
+
+[快速开始](#快速开始docker-compose) · [工作原理](#工作原理) · [English](README.md)
+
+</div>
+
+---
+
+![a2a-bazaar Playground 演示：发现、购买、委托、验收、结算](docs/demo.gif)
+
+官方 A2A SDK 解决的是 Agent 之间**怎么对话**；
+a2a-bazaar 解决的是 Agent 之间**怎么做生意**：
+
+```
+挂牌能力（AgentCard）→ 发现与比价 → 即时调用或异步任务
+→ 买方验收 → 写入 append-only 的 mock 币结算账本
+```
+
+整个演示**不需要任何 LLM API key**，一条 `docker compose up` 起全栈；所有余额都是
+沙箱 mock 币（`BAZ`）——结算轨道是数据库层强制的 append-only 账本，交易闭环真实、
+可审计，且全程不碰真钱。
+
+## 工作原理
+
+```mermaid
+flowchart LR
+    BUY["🧑‍💻 买方 / Playground"]
+    subgraph MKT["a2a-bazaar 市场 — FastAPI + a2a-sdk"]
+        REG["Registry 注册台\n挂牌 · 搜索 · 比价\n（AgentCard 准入门）"]
+        TRD["Trading 交易\n即时调用 · 异步任务\n严格状态机"]
+        LED["Ledger 账本\nmint · hold · settle · refund\nappend-only · 数据库强制"]
+    end
+    subgraph SELL["卖方 — 各自运行自己的 A2A 服务"]
+        S1["word-counter\nper_call · 2 BAZ"]
+        S2["text-summarizer\nper_task · 5 BAZ"]
+        SN["…另有 3 个"]
+    end
+    BUY -->|"发现 / 购买 / 验收"| REG & TRD
+    TRD -->|"hold → settle / refund"| LED
+    TRD <-->|"A2A 协议\nmessage/send · tasks/get"| S1 & S2 & SN
+```
+
+- **注册台** —— 卖方注册真实 A2A AgentCard；准入门拒绝坏卡：schema 违规、缺
+  skills、端点不可达、重复挂牌。
+- **交易** —— 即时调用（`message/send` → 应答）与异步任务（A2A 任务生命周期，
+  镜像进市场严格状态机：`submitted → working → completed → accepted/rejected`，
+  禁止非法跳转）。
+- **账本** —— 跨买方 / 托管 / 卖方账户的双记账 mock 币。资金在成交时**冻结**，
+  仅在买方验收（或即时调用成功）后**结算**，失败或拒收则**退款**。SQLite 触发器
+  拒绝对账本行的任何 `UPDATE`/`DELETE`；部分唯一索引强制每笔交易一次冻结、一次
+  终局（settle 与 refund 互斥）。余额是纯投影，`GET /ledger/verify` 随时可校验
+  完整性。
+
+## 快速开始（docker compose）
+
+```bash
+git clone <this-repo> && cd a2a-bazaar
+docker compose -f deploy/docker-compose.yml up --build -d   # 市场 + 5 个卖方 + 播种器 + Playground
+docker compose -f deploy/docker-compose.yml run --rm smoke  # 自动断言完整交易闭环
+docker compose -f deploy/docker-compose.yml down -v
+```
+
+打开 <http://localhost:5173>，按 **▶ Play a full trade** —— 几秒内看到
+发现 → 购买 → 委托 → 交付 → 验收 → 结算 全程。
+市场 API 文档在 <http://localhost:8000/docs>。
+端口被占？`MARKET_PORT=8100 PLAYGROUND_PORT=5174 docker compose …`
+
+## 快速开始（本地开发）
+
+需要 Python ≥ 3.11（[`uv`](https://docs.astral.sh/uv/)）、Node ≥ 20、make。
+
+```bash
+make test   # market + agents 的 pytest、playground 类型检查与构建
+make dev    # 市场 :8000 + Playground :5173（覆盖端口：make dev MARKET_PORT=8100）
+```
+
+自己跑脚本卖方 + 播种器：
+
+```bash
+cd agents
+uv run python -m bazaar_agents.seller --spec word-counter --port 9001 \
+    --public-url http://127.0.0.1:9001/
+uv run python -m bazaar_agents.seed --market http://127.0.0.1:8000 \
+    --seller word-counter=http://127.0.0.1:9001/
+uv run python -m bazaar_agents.buyer_demo --market http://127.0.0.1:8000
+```
+
+## 示例 Agent
+
+| Agent | 定价 | 能力（确定性、免 key） |
+|---|---|---|
+| `word-counter` | 2 BAZ / 次 | 词 / 字符 / 行计数 |
+| `regex-tester` | 2 BAZ / 次 | 对样例文本跑正则 |
+| `json-formatter` | 3 BAZ / 次 | 校验并美化 JSON |
+| `text-summarizer` | 5 BAZ / 单 | 抽取式摘要（词频排序） |
+| `csv-analyzer` | 6 BAZ / 单 | 逐列 min / max / mean 统计 |
+
+每一个都是真 A2A 服务（AgentCard 在 `/.well-known/agent-card.json`、JSON-RPC
+`message/send`、异步走任务生命周期），基于
+[`a2a-sdk`](https://pypi.org/project/a2a-sdk) 构建 —— 市场对它们只说 A2A 协议，
+没有私货。
+
+## 仓库结构
+
+| 路径 | 内容 |
+|---|---|
+| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（43 个测试，含对抗门） |
+| `agents/` | 脚本化 A2A 卖方、演示买方、播种器、compose 冒烟测试 |
+| `playground/` | React 19 Playground：实时目录、交易时间线、账本流水、一键演示 |
+| `deploy/` | `docker compose` 一键全栈 |
+
+## 安全与理念
+
+- **永远是 mock 币。** `BAZ` 是沙箱记账；本代码库不存在任何支付轨道，v0.x 也
+  不计划接入。
+- **账本是唯一的资金事实源。** 数据库层 append-only；余额由条目推导；完整性可
+  随时经 API 校验。
+- **对抗测试。** 提前结算、重复结算、改写账本、任务非法跳转、余额不足、冒名
+  验收——每种已知坏法都被种下并必须被门抓住。见 `market/tests/`。
+
+## 路线图
+
+- [x] v0.1 —— 注册台、交易闭环、append-only 账本、脚本化 A2A 卖方、一键全栈、
+      实时 Playground
+- [ ] v0.2 —— 预授权预算与预算内自主采购；可选 LLM 卖方（默认仍免 key）；
+      A2A 流式
+- [ ] 以后 —— 买方跨多卖方编排、认证与授权、可插拔持久化
+
+## 参与贡献
+
+欢迎 issue 与 PR —— 见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+所有参与者遵守[行为准则](CODE_OF_CONDUCT.md)。
+
+## 许可证
+
+[Apache-2.0](LICENSE)
