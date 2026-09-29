@@ -12,6 +12,12 @@ dependencies = [
     "uvicorn[standard]>=0.32.0",
 ]
 
+[project.optional-dependencies]
+# Pluggable persistence: install with `uv sync --extra postgres` (or run the
+# docker-compose.postgres.yml stack) to put the market on PostgreSQL. The
+# ledger's database-level money gates ship for both dialects.
+postgres = ["psycopg[binary]>=3.2"]
+
 [dependency-groups]
 dev = [
     "httpx>=0.27.0",

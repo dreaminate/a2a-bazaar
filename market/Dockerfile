@@ -4,8 +4,11 @@ FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim
 WORKDIR /app
 
 # Install dependencies first for layer caching; uv.lock guarantees reproducibility.
+# UV_EXTRAS selects optional dependency groups, e.g. --build-arg UV_EXTRAS=postgres
+ARG UV_EXTRAS=""
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
+RUN if [ -n "$UV_EXTRAS" ]; then uv sync --frozen --no-dev --extra "$UV_EXTRAS"; \
+    else uv sync --frozen --no-dev; fi
 
 COPY src ./src
 

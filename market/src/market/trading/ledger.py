@@ -9,6 +9,7 @@ with UPDATE/DELETE-rejecting triggers and partial unique indexes enforcing
 
 from __future__ import annotations
 
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,10 +21,17 @@ from sqlalchemy.orm import Session
 from market.timeutil import utcnow
 from market.trading.models import LedgerEntry
 
+logger = logging.getLogger(__name__)
+
 CURRENCY = "BAZ"
 
-_MONEY_GATES_DDL = (
-    # The ledger is append-only: reject any UPDATE or DELETE at the database level.
+# --- Dialect-specific money gates --------------------------------------------
+# The ledger's promises are pushed into the DATABASE itself: UPDATE/DELETE are
+# rejected by triggers and partial unique indexes enforce "one hold and one
+# terminal entry per trade". SQLite is the zero-config default; PostgreSQL is
+# supported for real deployments (same semantics, dialect-appropriate DDL).
+
+_SQLITE_GATES: tuple[str, ...] = (
     """
     CREATE TRIGGER IF NOT EXISTS ledger_entries_no_update
     BEFORE UPDATE ON ledger_entries
@@ -38,6 +46,30 @@ _MONEY_GATES_DDL = (
         SELECT RAISE(ABORT, 'ledger_entries is append-only');
     END
     """,
+)
+
+_POSTGRES_GATES: tuple[str, ...] = (
+    """
+    CREATE OR REPLACE FUNCTION bazaar_ledger_append_only() RETURNS trigger AS $$
+    BEGIN
+        RAISE EXCEPTION 'ledger_entries is append-only';
+    END;
+    $$ LANGUAGE plpgsql
+    """,
+    "DROP TRIGGER IF EXISTS ledger_entries_no_update ON ledger_entries",
+    """
+    CREATE TRIGGER ledger_entries_no_update BEFORE UPDATE ON ledger_entries
+    FOR EACH ROW EXECUTE FUNCTION bazaar_ledger_append_only()
+    """,
+    "DROP TRIGGER IF EXISTS ledger_entries_no_delete ON ledger_entries",
+    """
+    CREATE TRIGGER ledger_entries_no_delete BEFORE DELETE ON ledger_entries
+    FOR EACH ROW EXECUTE FUNCTION bazaar_ledger_append_only()
+    """,
+)
+
+# Portable across both dialects: partial unique indexes use the same syntax.
+_SHARED_GATES: tuple[str, ...] = (
     # A trade holds at most once, and terminates at most once: a single
     # partial unique index over settle+refund rejects double settle, double
     # refund, AND settle-after-refund (or vice versa) at the database level.
@@ -53,10 +85,29 @@ _MONEY_GATES_DDL = (
 
 
 def install_money_gates(engine: Engine) -> None:
-    """Create the append-only triggers and per-trade uniqueness indexes."""
+    """Create the append-only triggers and per-trade uniqueness indexes.
+
+    Dispatches on the engine dialect: SQLite and PostgreSQL get full
+    database-level gates; anything else logs a warning and installs only the
+    portable indexes (application-level rules in `trading.service` and the
+    ledger's own append path still apply everywhere).
+    """
+    dialect = engine.dialect.name
+    ddl: tuple[str, ...]
+    if dialect == "sqlite":
+        ddl = _SQLITE_GATES + _SHARED_GATES
+    elif dialect == "postgresql":
+        ddl = _POSTGRES_GATES + _SHARED_GATES
+    else:  # pragma: no cover - no other dialect shipped today
+        logger.warning(
+            "no trigger-based money gates for dialect '%s'; "
+            "relying on application-level enforcement",
+            dialect,
+        )
+        ddl = _SHARED_GATES
     with engine.begin() as conn:
-        for ddl in _MONEY_GATES_DDL:
-            conn.execute(text(ddl))
+        for statement in ddl:
+            conn.execute(text(statement))
 
 
 def append_entry(

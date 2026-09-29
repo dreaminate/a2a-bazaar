@@ -1,0 +1,38 @@
+# a2a-bazaar on PostgreSQL — compose override.
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.postgres.yml up --build -d
+#
+# Same stack, real database: the market runs on Postgres with the SAME
+# database-level money gates (append-only triggers + per-trade partial unique
+# indexes). The SQLite default remains zero-config; this file is the
+# pluggable-persistence demo.
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: bazaar
+      POSTGRES_PASSWORD: bazaar
+      POSTGRES_DB: bazaar
+    volumes:
+      - bazaar-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "bazaar", "-d", "bazaar"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  market:
+    build:
+      context: ../market
+      args:
+        UV_EXTRAS: postgres
+    environment:
+      MARKET_DB_URL: "postgresql+psycopg://bazaar:bazaar@db:5432/bazaar"
+      MARKET_HEARTBEAT_TTL_SECONDS: "86400"
+      MARKET_SEED_BAZ: "1000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  bazaar-pgdata:
