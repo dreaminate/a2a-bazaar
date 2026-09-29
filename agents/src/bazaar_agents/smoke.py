@@ -46,8 +46,17 @@ async def run(market: str) -> None:
     print(f"  buyer: {buyer} registered (claimed identity, API token held)")
 
     # Auth gates: a claimed buyer without (or with a wrong) token is refused.
+    # (Wait for the seeder first: on cold stacks the catalog may still be
+    # empty when we get here.)
     async with httpx.AsyncClient(timeout=20.0) as bare:
-        listings0 = (await bare.get(f"{market}/listings", params={"sort": "price_asc"})).json()
+        listings0: dict = {}
+        for _ in range(60):
+            listings0 = (await bare.get(f"{market}/listings", params={"sort": "price_asc"})).json()
+            if listings0.get("total", 0) >= EXPECTED_SELLERS:
+                break
+            await asyncio.sleep(1.0)
+        if listings0.get("total", 0) < EXPECTED_SELLERS:
+            fail("listings", f"seeder never filled the catalog (got {listings0.get('total')})")
         probe = listings0["items"][0]
         no_token = await bare.post(
             f"{market}/trades/calls",
@@ -67,14 +76,9 @@ async def run(market: str) -> None:
     async with httpx.AsyncClient(timeout=20.0, headers=bearer(token)) as http:
         await wait_healthy(http, market)
 
-        # The seeder runs as a separate one-shot container; give it time to
-        # finish listing everyone before asserting (CI cold starts are slow).
-        listings: dict = {}
-        for _ in range(60):
-            listings = (await http.get(f"{market}/listings", params={"sort": "price_asc"})).json()
-            if listings.get("total", 0) >= EXPECTED_SELLERS:
-                break
-            await asyncio.sleep(1.0)
+        # The catalog was awaited above (seeder is a separate one-shot
+        # container and CI cold starts are slow); refresh it once more.
+        listings = (await http.get(f"{market}/listings", params={"sort": "price_asc"})).json()
         if listings.get("total", 0) < EXPECTED_SELLERS:
             fail("listings", f"expected >= {EXPECTED_SELLERS} listings, got {listings['total']}")
         per_call = [v for v in listings["items"] if v["pricing"]["model"] == "per_call"]
