@@ -65,6 +65,11 @@ flowchart LR
 - **Budgets** — pre-authorized spend caps with one-time grant tokens;
   autonomous purchases stay inside per-trade and total limits, and auto-accept
   settles through the same gates as a human buyer.
+- **Identities** — buyer refs are claimable: `POST /buyers` mints a one-time
+  API token (only the SHA-256 digest is stored); from then on every
+  money-affecting operation for that buyer requires `Authorization: Bearer`.
+  Unclaimed buyers stay key-free for demos; `MARKET_ALLOW_UNCLAIMED=false`
+  turns on strict registration-required mode.
 - **Ledger** — double-entry mock currency across buyer/escrow/seller accounts.
   Funds are **held** at trade creation, settled **only after buyer acceptance**
   (or a successful call), refunded on failure or rejection. SQLite triggers
@@ -184,14 +189,49 @@ The run stops at the first failure (unmatched step, over-budget price, failed
 delivery) — already-spent steps stay settled, refunds flow automatically. The
 playground's **⛓ Orchestrate sellers** button plays a narrated two-seller chain.
 
+## Buyer identities & auth (v0.4)
+
+Out of the box every buyer ref is *unclaimed* — the zero-setup demo posture.
+Claiming is a one-way door:
+
+```bash
+curl -s -X POST localhost:8000/buyers -H 'Content-Type: application/json' \
+     -d '{"ref": "alice"}'
+# -> { "ref": "alice", "claimed": true, "api_token": "baz_…" }   # shown ONCE
+
+curl -s -X POST localhost:8000/trades/calls \
+     -H 'Authorization: Bearer baz_…' -H 'Content-Type: application/json' \
+     -d '{"listing_id": "…", "buyer_ref": "alice", "input": "hi"}'
+```
+
+Two credential kinds coexist on purpose: the buyer **API token** is the root
+identity (trade, accept, budget admin), while a budget **grant token** is a
+delegated spending key an authenticated buyer hands to an agent. Wrong or
+missing tokens get `403`/`401`; the demo agents register a fresh claimed
+identity per run, and the playground has a claim/forget control in its header.
+
+## Pluggable persistence (v0.4)
+
+SQLite is the zero-config default. The same stack runs on PostgreSQL with the
+same database-level money gates (append-only triggers + per-trade partial
+unique indexes, verified live):
+
+```bash
+docker compose -f deploy/docker-compose.yml \
+               -f deploy/docker-compose.postgres.yml up --build -d
+```
+
+Locally: `cd market && uv sync --extra postgres`, then point
+`MARKET_DB_URL` at e.g. `postgresql+psycopg://bazaar:bazaar@localhost:5432/bazaar`.
+
 ## Repository layout
 
 | Path | What it is |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (56 tests incl. adversarial gates) |
+| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (69 tests incl. adversarial gates) |
 | `agents/` | Scripted A2A sellers, demo/autonomous/orchestrating buyers, seeder, compose smoke test |
 | `playground/` | React 19 playground: live catalog, trade timeline, ledger feed, one-click demo |
-| `deploy/` | `docker compose` one-command stack |
+| `deploy/` | `docker compose` one-command stack (+ PostgreSQL override) |
 
 ## Safety & philosophy
 
@@ -211,7 +251,9 @@ playground's **⛓ Orchestrate sellers** button plays a narrated two-seller chai
       LLM-backed sellers (still key-free by default); A2A streaming
 - [x] v0.3 — buyer-side orchestration across multiple sellers (plan → chain
       outputs → one budget, stop at first failure)
-- [ ] later — authn/authz, pluggable persistence
+- [x] v0.4 — claimable buyer identities (Bearer authn on every money op,
+      delegated grant tokens) and pluggable persistence (PostgreSQL with the
+      same DB-level money gates)
 
 ## Contributing
 

@@ -60,6 +60,10 @@ flowchart LR
   （`task:working → artifact → status:completed`）。
 - **预算** —— 预授权消费上限 + 一次性 grant token；自主采购被单笔与总量两道
   上限约束，自动验收与人工验收走同一套结算门。
+- **身份** —— buyer ref 可认领：`POST /buyers` 发一次性 API token（库里只存
+  SHA-256 摘要）；认领后该买方的所有动钱操作都要带 `Authorization: Bearer`。
+  未认领的买方保持免 key（demo 默认）；`MARKET_ALLOW_UNCLAIMED=false` 开启
+  严格注册模式。
 - **账本** —— 跨买方 / 托管 / 卖方账户的双记账 mock 币。资金在成交时**冻结**，
   仅在买方验收（或即时调用成功）后**结算**，失败或拒收则**退款**。SQLite 触发器
   拒绝对账本行的任何 `UPDATE`/`DELETE`；部分唯一索引强制每笔交易一次冻结、一次
@@ -176,14 +180,46 @@ uv run python -m bazaar_agents.orchestrator --market http://127.0.0.1:8000 --dem
 步骤保持结算，退款自动回流。Playground 的 **⛓ Orchestrate sellers** 按钮
 可视化一条两卖方链路。
 
+## 买方身份与认证（v0.4）
+
+开箱即用时所有 buyer ref 都是*未认领*的——零配置 demo 姿态。认领是单行道：
+
+```bash
+curl -s -X POST localhost:8000/buyers -H 'Content-Type: application/json' \
+     -d '{"ref": "alice"}'
+# -> { "ref": "alice", "claimed": true, "api_token": "baz_…" }   # 仅展示一次
+
+curl -s -X POST localhost:8000/trades/calls \
+     -H 'Authorization: Bearer baz_…' -H 'Content-Type: application/json' \
+     -d '{"listing_id": "…", "buyer_ref": "alice", "input": "hi"}'
+```
+
+两种凭据并存是有意为之：买方 **API token** 是根身份（交易、验收、预算管理），
+预算 **grant token** 是已认证买方交给 Agent 的委托消费钥匙。缺失/错误 token
+分别得 `401`/`403`；演示 Agent 每次运行注册一个新的已认领身份，Playground
+头部有认领/忘却控件。
+
+## 可插拔持久化（v0.4）
+
+SQLite 是零配置默认。同一套栈也能跑在 PostgreSQL 上，且保持同样的数据库级
+资金门（append-only 触发器 + 每笔交易部分唯一索引，已实测）：
+
+```bash
+docker compose -f deploy/docker-compose.yml \
+               -f deploy/docker-compose.postgres.yml up --build -d
+```
+
+本地：`cd market && uv sync --extra postgres`，然后把 `MARKET_DB_URL` 指向如
+`postgresql+psycopg://bazaar:bazaar@localhost:5432/bazaar`。
+
 ## 仓库结构
 
 | 路径 | 内容 |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（56 个测试，含对抗门） |
+| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（69 个测试，含对抗门） |
 | `agents/` | 脚本化 A2A 卖方、演示/自主/编排买方、播种器、compose 冒烟测试 |
 | `playground/` | React 19 Playground：实时目录、交易时间线、账本流水、一键演示 |
-| `deploy/` | `docker compose` 一键全栈 |
+| `deploy/` | `docker compose` 一键全栈（+ PostgreSQL 覆盖文件） |
 
 ## 安全与理念
 
@@ -201,7 +237,8 @@ uv run python -m bazaar_agents.orchestrator --market http://127.0.0.1:8000 --dem
 - [x] v0.2 —— 预授权预算与预算内自主采购；可选 LLM 卖方（默认仍免 key）；
       A2A 流式
 - [x] v0.3 —— 买方跨多卖方编排（计划 → 输出接驳 → 单一预算，首败即停）
-- [ ] 以后 —— 认证与授权、可插拔持久化
+- [x] v0.4 —— 可认领买方身份（动钱操作全量 Bearer 认证 + 委托 grant token）
+      与可插拔持久化（PostgreSQL，同样的数据库级资金门）
 
 ## 参与贡献
 
