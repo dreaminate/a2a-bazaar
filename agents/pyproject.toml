@@ -1,6 +1,6 @@
 [project]
 name = "bazaar-agents"
-version = "0.1.0"
+version = "0.2.0"
 description = "Scripted seller agents and demo buyer for a2a-bazaar (deterministic, zero LLM keys)."
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }

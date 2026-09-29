@@ -19,6 +19,9 @@ class InvocationResult:
     ok: bool
     output: Any = None
     error: str | None = None
+    # What the seller's A2A stream actually yielded, in order (v0.2 streaming):
+    # e.g. ("task:working", "artifact", "status:completed") or ("message",).
+    events: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,7 @@ class SellerTaskSnapshot:
     a2a_task_id: str | None = None
     result: Any = None
     error: str | None = None
+    events: tuple[str, ...] = ()
 
 
 class AgentInvoker(Protocol):

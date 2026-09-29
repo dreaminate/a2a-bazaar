@@ -53,6 +53,11 @@ export function TradesPanel({ trades, onPoll, onAccept, busy }: TradesPanelProps
               <div className="trade-meta">
                 {trade.id.slice(0, 8)} · {trade.buyer_ref} · listing {trade.listing_id.slice(0, 8)}
               </div>
+              {trade.a2a_events?.length > 0 && (
+                <div className="trade-meta stream">
+                  a2a stream · {trade.a2a_events.join(" → ")}
+                </div>
+              )}
               {resultPreview(trade) && (
                 <pre className="result">{resultPreview(trade)}</pre>
               )}

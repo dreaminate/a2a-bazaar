@@ -172,6 +172,7 @@ def create_call(
 
     result = invoker.invoke_call(listing.endpoint_url, payload.input)
     trade.updated_at = now
+    trade.events_json = _dump(list(result.events)) if result.events else None
     if result.ok:
         trade.status = "succeeded"
         trade.result_json = json.dumps(result.output, ensure_ascii=False, default=str)
@@ -226,6 +227,8 @@ def create_task(
 
     trade.seller_task_id = snapshot.a2a_task_id
     trade.seller_endpoint = listing.endpoint_url
+    if snapshot.events:
+        trade.events_json = _dump(list(snapshot.events))
     if snapshot.state == "COMPLETED":
         _transition(trade, "working")
         trade.status = "completed"
@@ -480,6 +483,7 @@ def _trade_view(trade: Trade) -> TradeView:
         input=parse(trade.input_json),
         result=parse(trade.result_json),
         error=trade.error,
+        a2a_events=parse(trade.events_json) or [],
         accept_note=trade.accept_note,
         reject_reason=trade.reject_reason,
         created_at=as_utc(trade.created_at),

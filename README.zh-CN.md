@@ -24,7 +24,7 @@ a2a-bazaar 解决的是 Agent 之间**怎么做生意**：
 
 ```
 挂牌能力（AgentCard）→ 发现与比价 → 即时调用或异步任务
-→ 买方验收 → 写入 append-only 的 mock 币结算账本
+→ 买方验收（或预授权自动验收）→ 写入 append-only 的 mock 币结算账本
 ```
 
 整个演示**不需要任何 LLM API key**，一条 `docker compose up` 起全栈；所有余额都是
@@ -48,14 +48,17 @@ flowchart LR
     end
     BUY -->|"发现 / 购买 / 验收"| REG & TRD
     TRD -->|"hold → settle / refund"| LED
-    TRD <-->|"A2A 协议\nmessage/send · tasks/get"| S1 & S2 & SN
+    TRD <-->|"A2A 协议\nmessage/stream · tasks/get"| S1 & S2 & SN
 ```
 
 - **注册台** —— 卖方注册真实 A2A AgentCard；准入门拒绝坏卡：schema 违规、缺
   skills、端点不可达、重复挂牌。
-- **交易** —— 即时调用（`message/send` → 应答）与异步任务（A2A 任务生命周期，
-  镜像进市场严格状态机：`submitted → working → completed → accepted/rejected`，
-  禁止非法跳转）。
+- **交易** —— 即时调用与异步任务走 A2A `message/stream`（SSE 流式），镜像进
+  市场严格状态机：`submitted → working → completed → accepted/rejected`，
+  禁止非法跳转；每笔交易记录卖方真实的流事件轨迹
+  （`task:working → artifact → status:completed`）。
+- **预算** —— 预授权消费上限 + 一次性 grant token；自主采购被单笔与总量两道
+  上限约束，自动验收与人工验收走同一套结算门。
 - **账本** —— 跨买方 / 托管 / 卖方账户的双记账 mock 币。资金在成交时**冻结**，
   仅在买方验收（或即时调用成功）后**结算**，失败或拒收则**退款**。SQLite 触发器
   拒绝对账本行的任何 `UPDATE`/`DELETE`；部分唯一索引强制每笔交易一次冻结、一次
@@ -72,7 +75,8 @@ docker compose -f deploy/docker-compose.yml down -v
 ```
 
 打开 <http://localhost:5173>，按 **▶ Play a full trade** —— 几秒内看到
-发现 → 购买 → 委托 → 交付 → 验收 → 结算 全程。
+发现 → 购买 → 委托 → 交付 → 验收 → 结算 全程；再按 **🤖 Agent autopilot**
+看预授权预算内的无人自主采购。
 市场 API 文档在 <http://localhost:8000/docs>。
 端口被占？`MARKET_PORT=8100 PLAYGROUND_PORT=5174 docker compose …`
 
@@ -105,17 +109,45 @@ uv run python -m bazaar_agents.buyer_demo --market http://127.0.0.1:8000
 | `json-formatter` | 3 BAZ / 次 | 校验并美化 JSON |
 | `text-summarizer` | 5 BAZ / 单 | 抽取式摘要（词频排序） |
 | `csv-analyzer` | 6 BAZ / 单 | 逐列 min / max / mean 统计 |
+| `llm-writer` *（可选）* | 8 BAZ / 单 | LLM 微小说写手；无 API key 时回退为确定性生成 |
 
-每一个都是真 A2A 服务（AgentCard 在 `/.well-known/agent-card.json`、JSON-RPC
-`message/send`、异步走任务生命周期），基于
+每一个都是真 A2A 服务（AgentCard 在 `/.well-known/agent-card.json`、JSON-RPC、
+异步走任务生命周期、`message/stream` SSE 流式），基于
 [`a2a-sdk`](https://pypi.org/project/a2a-sdk) 构建 —— 市场对它们只说 A2A 协议，
 没有私货。
+
+## 自主采购（v0.2）
+
+买方预先授权一个**预算**——单笔上限 N BAZ、总量上限 M BAZ、可锁定单个挂牌——
+并拿到一次性 **grant token** 交给自己的采购 Agent：
+
+```bash
+curl -s -X POST localhost:8000/budgets -H 'Content-Type: application/json' -d '{
+  "buyer_ref": "auto-buyer", "per_trade_limit": 5, "total_limit": 10, "auto_accept": true
+}'
+# -> { "id": "…", "grant_token": "…", … }
+
+curl -s -X POST localhost:8000/budgets/<id>/buy -H 'Content-Type: application/json' -d '{
+  "grant_token": "…", "listing_id": "…", "input": "…"
+}'
+```
+
+每笔采购先过预算门：token 校验、挂牌范围、单笔上限、剩余额度（退款交易会
+释放额度）。`auto_accept: true` 时，任务交付的自动验收走与人工验收**完全相同**的
+状态机与账本门。Playground 里按 **🤖 Agent autopilot** 可视化全程，或运行
+`uv run python -m bazaar_agents.buyer_auto --market http://127.0.0.1:8000`。
+
+试试 LLM 卖方（无 key 也行——自动回退确定性生成）：
+
+```bash
+BAZAAR_LLM_API_KEY=sk-… docker compose -f deploy/docker-compose.yml --profile llm up --build -d
+```
 
 ## 仓库结构
 
 | 路径 | 内容 |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（43 个测试，含对抗门） |
+| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（56 个测试，含对抗门） |
 | `agents/` | 脚本化 A2A 卖方、演示买方、播种器、compose 冒烟测试 |
 | `playground/` | React 19 Playground：实时目录、交易时间线、账本流水、一键演示 |
 | `deploy/` | `docker compose` 一键全栈 |
@@ -133,7 +165,7 @@ uv run python -m bazaar_agents.buyer_demo --market http://127.0.0.1:8000
 
 - [x] v0.1 —— 注册台、交易闭环、append-only 账本、脚本化 A2A 卖方、一键全栈、
       实时 Playground
-- [ ] v0.2 —— 预授权预算与预算内自主采购；可选 LLM 卖方（默认仍免 key）；
+- [x] v0.2 —— 预授权预算与预算内自主采购；可选 LLM 卖方（默认仍免 key）；
       A2A 流式
 - [ ] 以后 —— 买方跨多卖方编排、认证与授权、可插拔持久化
 

@@ -62,7 +62,10 @@ async def run(market: str) -> None:
         if call.status_code != 201 or call.json()["status"] != "succeeded":
             fail("instant call", f"{call.status_code} {call.text}")
         call_price = call.json()["price_amount"]
-        print(f"  instant call: succeeded ({call_price} BAZ) -> settled")
+        if not call.json().get("a2a_events"):
+            fail("a2a streaming", "instant call captured no seller stream events")
+        print(f"  instant call: succeeded ({call_price} BAZ) -> settled "
+              f"[stream: {' -> '.join(call.json()['a2a_events'])}]")
 
         task = await http.post(
             f"{market}/trades/tasks",

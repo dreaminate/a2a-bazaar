@@ -55,6 +55,9 @@ class TradeView(BaseModel):
     input: Any = None
     result: Any = None
     error: str | None = None
+    # Ordered seller A2A stream trace (v0.2), e.g. ["task:working", "artifact",
+    # "status:completed"]; empty when no events were captured.
+    a2a_events: list[str] = Field(default_factory=list)
     accept_note: str | None = None
     reject_reason: str | None = None
     created_at: datetime

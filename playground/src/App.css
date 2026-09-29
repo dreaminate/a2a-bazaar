@@ -271,6 +271,11 @@ button.play {
   font-size: 11.5px;
   margin-top: 4px;
 }
+.trade-meta.stream {
+  color: #8fb7e8;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11px;
+}
 .trade-actions {
   margin-top: 8px;
 }

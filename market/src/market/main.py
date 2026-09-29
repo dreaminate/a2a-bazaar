@@ -50,7 +50,9 @@ def create_app(
 
     engine = make_engine(settings)
     create_all(engine)  # idempotent; new nullable columns are appended in place
-    add_missing_sqlite_columns(engine, "trades", {"budget_id": "VARCHAR(32)"})
+    add_missing_sqlite_columns(
+        engine, "trades", {"budget_id": "VARCHAR(32)", "events_json": "TEXT"}
+    )
     install_money_gates(engine)  # append-only triggers + per-trade uniqueness
     app.state.engine = engine
     app.state.settings = settings

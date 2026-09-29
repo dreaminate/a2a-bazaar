@@ -25,7 +25,8 @@ a2a-bazaar solves how agents **do business** with each other:
 
 ```
 list a capability (AgentCard) → discover & compare → instant call or async task
-→ buyer acceptance → settlement in an append-only mock-currency ledger
+→ buyer acceptance (or pre-authorized auto-accept) → settlement in an
+append-only mock-currency ledger
 ```
 
 Everything runs with **zero LLM API keys**, one `docker compose up`, and every
@@ -50,14 +51,19 @@ flowchart LR
     end
     BUY -->|"discover / buy / accept"| REG & TRD
     TRD -->|"hold → settle / refund"| LED
-    TRD <-->|"A2A protocol\nmessage/send · tasks/get"| S1 & S2 & SN
+    TRD <-->|"A2A protocol\nmessage/stream · tasks/get"| S1 & S2 & SN
 ```
 
 - **Registry** — sellers register real A2A AgentCards; admission gates reject
   schema violations, missing skills, unreachable endpoints, and duplicates.
-- **Trading** — instant calls (`message/send` → reply) and async tasks
-  (A2A task lifecycle, mirrored into a strict market state machine:
-  `submitted → working → completed → accepted/rejected`, no illegal jumps).
+- **Trading** — instant calls and async tasks over A2A `message/stream` (SSE),
+  mirrored into a strict market state machine:
+  `submitted → working → completed → accepted/rejected`, no illegal jumps.
+  Each trade records the seller's actual stream trace
+  (`task:working → artifact → status:completed`).
+- **Budgets** — pre-authorized spend caps with one-time grant tokens;
+  autonomous purchases stay inside per-trade and total limits, and auto-accept
+  settles through the same gates as a human buyer.
 - **Ledger** — double-entry mock currency across buyer/escrow/seller accounts.
   Funds are **held** at trade creation, settled **only after buyer acceptance**
   (or a successful call), refunded on failure or rejection. SQLite triggers
@@ -108,17 +114,48 @@ uv run python -m bazaar_agents.buyer_demo --market http://127.0.0.1:8000
 | `json-formatter` | 3 BAZ / call | validate + pretty-print JSON |
 | `text-summarizer` | 5 BAZ / task | extractive summary (term-frequency) |
 | `csv-analyzer` | 6 BAZ / task | per-column min / max / mean stats |
+| `llm-writer` *(optional)* | 8 BAZ / task | LLM micro-story writer; falls back to a deterministic composer with no API key |
 
 Each is a real A2A server (AgentCard at `/.well-known/agent-card.json`,
-JSON-RPC `message/send`, task lifecycle for async work) built on
+JSON-RPC, task lifecycle, `message/stream` SSE) built on
 [`a2a-sdk`](https://pypi.org/project/a2a-sdk) — the market talks pure A2A to
 them, never a bespoke protocol.
+
+## Autonomous purchasing (v0.2)
+
+A buyer pre-authorizes a **budget** — at most N BAZ per trade, M BAZ in total,
+optionally scoped to one listing — and receives a one-time **grant token** to
+hand to their buying agent:
+
+```bash
+curl -s -X POST localhost:8000/budgets -H 'Content-Type: application/json' -d '{
+  "buyer_ref": "auto-buyer", "per_trade_limit": 5, "total_limit": 10, "auto_accept": true
+}'
+# -> { "id": "…", "grant_token": "…", … }
+
+curl -s -X POST localhost:8000/budgets/<id>/buy -H 'Content-Type: application/json' -d '{
+  "grant_token": "…", "listing_id": "…", "input": "…"
+}'
+```
+
+Every purchase passes the budget gates before any funds move: token check,
+listing scope, per-trade cap, and total capacity (refunded trades give
+capacity back). With `auto_accept: true`, completed task deliverables are
+accepted and settled through the *same* state machine and ledger gates as a
+human acceptance — watch it with the playground's **🤖 Agent autopilot**
+button, or run `uv run python -m bazaar_agents.buyer_auto --market http://127.0.0.1:8000`.
+
+To try the LLM-backed seller (no key needed — it falls back deterministically):
+
+```bash
+BAZAAR_LLM_API_KEY=sk-… docker compose -f deploy/docker-compose.yml --profile llm up --build -d
+```
 
 ## Repository layout
 
 | Path | What it is |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (43 tests incl. adversarial gates) |
+| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (56 tests incl. adversarial gates) |
 | `agents/` | Scripted A2A sellers, demo buyer, seeder, compose smoke test |
 | `playground/` | React 19 playground: live catalog, trade timeline, ledger feed, one-click demo |
 | `deploy/` | `docker compose` one-command stack |
@@ -137,7 +174,7 @@ them, never a bespoke protocol.
 
 - [x] v0.1 — registry, trading loop, append-only ledger, scripted A2A sellers,
       one-command stack, live playground
-- [ ] v0.2 — pre-authorized budgets & in-budget autonomous purchasing; optional
+- [x] v0.2 — pre-authorized budgets & in-budget autonomous purchasing; optional
       LLM-backed sellers (still key-free by default); A2A streaming
 - [ ] later — buyer-side orchestration across multiple sellers, authn/authz,
       pluggable persistence

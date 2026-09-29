@@ -54,6 +54,8 @@ export interface Trade {
   input: unknown;
   result: unknown;
   error: string | null;
+  /** ordered seller A2A stream trace, e.g. ["task:working","artifact","status:completed"] */
+  a2a_events: string[];
   accept_note: string | null;
   reject_reason: string | null;
   created_at: string;

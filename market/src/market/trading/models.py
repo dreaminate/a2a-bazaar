@@ -58,6 +58,9 @@ class Trade(Base):
     buyer_ref: Mapped[str] = mapped_column(String(100), index=True)
     # Set when the purchase was made autonomously under a pre-authorized budget.
     budget_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    # Ordered trace of the seller's A2A stream for this trade, e.g.
+    # ["task:working", "artifact", "status:completed"] (v0.2 streaming).
+    events_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Price snapshot at trade creation; later listing edits don't touch open trades.
     pricing_model: Mapped[str] = mapped_column(String(20))
     price_amount: Mapped[int] = mapped_column(Integer)

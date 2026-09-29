@@ -1,1 +1,1 @@
-"""Scripted, deterministic agents for a2a-bazaar — no LLM keys anywhere."""
+"""Scripted, deterministic agents for a2a-bazaar — LLM-free by default, optional when keyed."""

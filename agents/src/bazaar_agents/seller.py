@@ -50,7 +50,9 @@ def build_agent_card(spec: SellerSpec, public_url: str) -> AgentCard:
         description=spec.description,
         version="1.0.0",
         supported_interfaces=[{"url": public_url, "protocol_binding": "JSONRPC"}],
-        capabilities={},
+        # v0.2: sellers serve message/stream (SSE); the market's connector
+        # opts into it and consumes the full event stream.
+        capabilities={"streaming": True},
         skills=[
             {
                 "id": spec.skill_id,
