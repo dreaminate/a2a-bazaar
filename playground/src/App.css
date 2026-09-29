@@ -171,6 +171,18 @@ button.play {
   font-size: 15px;
   padding: 9px 18px;
 }
+.play-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+button.chain {
+  border-color: #6c3484;
+  background: rgba(108, 52, 132, 0.25);
+}
+button.chain:hover:not(:disabled) {
+  border-color: #d8a8e8;
+}
 
 /* catalog cards */
 .cards {

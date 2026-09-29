@@ -145,6 +145,92 @@ export default function App() {
     }
   }, [refresh, say]);
 
+  const playOrchestrate = useCallback(async () => {
+    if (playingRef.current) return;
+    playingRef.current = true;
+    setPlaying(true);
+    setBusy(true);
+    try {
+      const found = await api.listings({ sort: "price_asc" });
+      const callTarget = found.find((l) => l.pricing.model === "per_call");
+      const taskTarget = found.find((l) => l.pricing.model === "per_task");
+      if (!callTarget || !taskTarget) {
+        say("Need per_call and per_task listings to orchestrate a chain.", "bad");
+        return;
+      }
+      const taskPrice = taskTarget.pricing.amount;
+      const callPrice = callTarget.pricing.amount;
+
+      say("Orchestrating a two-seller pipeline inside one budget…");
+      const grant = await api.createBudget({
+        buyer_ref: BUYER,
+        listing_id: null,
+        per_trade_limit: taskPrice,
+        total_limit: taskPrice + callPrice,
+        auto_accept: true,
+      });
+      setTokens((prev) => ({ ...prev, [grant.id]: grant.grant_token }));
+      say(
+        `Budget: ${grant.total_limit} BAZ covers exactly step 1 (${taskTarget.agent_name}, ` +
+          `${taskPrice} BAZ) + step 2 (${callTarget.agent_name}, ${callPrice} BAZ).`,
+      );
+      await refresh();
+      await sleep(900);
+
+      say(`Step 1 — ${taskTarget.agent_name} compresses the text (task, auto-accept)…`);
+      const task = await api.budgetBuy(grant.id, grant.grant_token, taskTarget.id, TASK_INPUT);
+      let status = task.status;
+      for (let i = 0; i < 20 && status !== "accepted"; i++) {
+        if (status === "rejected" || status === "failed") break;
+        status = (await api.poll(task.id)).status;
+        await sleep(700);
+      }
+      if (status !== "accepted") {
+        say(`Step 1 ended in ${status} — pipeline stops, downstream step never runs.`, "bad");
+        return;
+      }
+      const summary = (task.result as { summary?: string } | null)?.summary;
+      if (!summary) {
+        say("Step 1 delivered without a 'summary' field — cannot chain.", "bad");
+        return;
+      }
+      say(`Step 1 delivered (${taskPrice} BAZ settled): “${summary.slice(0, 80)}…”`, "ok");
+      await refresh();
+      await sleep(900);
+
+      say(`Step 2 — ${callTarget.agent_name} measures the summary ($0.summary wired in)…`);
+      const measure = await api.budgetBuy(grant.id, grant.grant_token, callTarget.id, summary);
+      const words = (measure.result as { words?: number } | null)?.words;
+      if (measure.status === "succeeded" && typeof words === "number") {
+        say(
+          `Pipeline complete — the compressed text is ${words} words long; both sellers paid from one budget.`,
+          "ok",
+        );
+      } else {
+        say(`Step 2 ended in ${measure.status}.`, "bad");
+      }
+
+      const detail = await api.budgets().then((bs) => bs.find((b) => b.id === grant.id));
+      if (detail) {
+        say(`Budget: ${detail.spent_baz}/${detail.total_limit} BAZ spent — capacity exactly consumed.`);
+      }
+      const report = await api.verify();
+      say(
+        report.ok
+          ? `Ledger integrity OK across ${report.checked_entries} entries — multi-seller chain settled honestly.`
+          : `Ledger violations: ${report.violations.join("; ")}`,
+        report.ok ? "ok" : "bad",
+      );
+    } catch (err) {
+      say(`Orchestration stopped on error: ${err instanceof Error ? err.message : String(err)}`, "bad");
+    } finally {
+      await refresh();
+      setBusy(false);
+      setPlaying(false);
+      playingRef.current = false;
+    }
+  }, [refresh, say]);
+
   const manualCall = useCallback(
     async (listing: Listing) => {
       setBusy(true);
@@ -421,9 +507,19 @@ export default function App() {
           <h1>
             a2a-bazaar <span className="accent">· Playground</span>
           </h1>
-          <button className="primary play" disabled={playing || busy} onClick={playDemo}>
-            ▶ Play a full trade
-          </button>
+          <div className="play-row">
+            <button className="primary play" disabled={playing || busy} onClick={playDemo}>
+              ▶ Play a full trade
+            </button>
+            <button
+              className="play chain"
+              disabled={playing || busy}
+              onClick={playOrchestrate}
+              title="Chain two sellers: summarize, then measure the summary — inside one budget"
+            >
+              ⛓ Orchestrate sellers
+            </button>
+          </div>
         </div>
         <p className="tagline">
           Where agents do business — list, discover, delegate, accept, settle. All

@@ -157,6 +157,60 @@ async def run(market: str) -> None:
         print(f"  budget: autonomous buy settled ({call_price} BAZ), "
               "over-limit refused, forged token rejected")
 
+        # --- v0.3: buyer-side orchestration across two sellers ----------------
+        chain_budget = (
+            await http.post(
+                f"{market}/budgets",
+                json={
+                    "buyer_ref": "smoke",
+                    "listing_id": None,
+                    "per_trade_limit": task_price,
+                    "total_limit": task_price,
+                    "auto_accept": True,
+                },
+            )
+        ).json()
+        chain_task = await http.post(
+            f"{market}/budgets/{chain_budget['id']}/buy",
+            json={
+                "grant_token": chain_budget["grant_token"],
+                "listing_id": task_pick["id"],
+                "input": "Agents sell capabilities. The orchestrator chains "
+                "sellers by feeding one output into the next input.",
+            },
+        )
+        if chain_task.status_code != 201:
+            fail("chain task buy", f"{chain_task.status_code} {chain_task.text}")
+        chain_status = chain_task.json()["status"]
+        for _ in range(40):
+            if chain_status == "accepted":
+                break
+            await asyncio.sleep(0.5)
+            chain_status = (
+                await http.post(f"{market}/trades/tasks/{chain_task.json()['id']}/poll")
+            ).json()["status"]
+        if chain_status != "accepted":
+            fail("chain task auto-accept", f"final status {chain_status}")
+        chain_detail = (
+            await http.get(f"{market}/trades/{chain_task.json()['id']}")
+        ).json()
+        summary = chain_detail["result"]["summary"]
+
+        chain_call = await http.post(
+            f"{market}/trades/calls",
+            json={"listing_id": cheapest_call["id"], "buyer_ref": "smoke", "input": summary},
+        )
+        if chain_call.status_code != 201 or chain_call.json()["status"] != "succeeded":
+            fail("chain call", f"{chain_call.status_code} {chain_call.text}")
+        words = chain_call.json()["result"]["words"]
+        if not isinstance(words, int) or words <= 0:
+            fail("chain output", f"unexpected word count {words!r}")
+        print(
+            f"  orchestration: {task_pick['agent_name']} -> summary -> "
+            f"{cheapest_call['agent_name']} counted {words} words "
+            f"({task_price}+{call_price} BAZ)"
+        )
+
         verify2 = (await http.get(f"{market}/ledger/verify")).json()
         if not verify2["ok"]:
             fail("ledger verify 2", str(verify2["violations"]))
