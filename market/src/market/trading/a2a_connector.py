@@ -17,7 +17,14 @@ from typing import Any
 
 import httpx
 from a2a.client import ClientConfig, ClientFactory
-from a2a.types import GetTaskRequest, Message, Part, Role, SendMessageRequest
+from a2a.types import (
+    GetTaskRequest,
+    Message,
+    Part,
+    Role,
+    SendMessageConfiguration,
+    SendMessageRequest,
+)
 
 from market.trading.invoker import InvocationResult, SellerTaskSnapshot
 
@@ -70,16 +77,25 @@ class A2AConnector:
                 await client.close()
 
     @staticmethod
-    def _request(payload: Any) -> SendMessageRequest:
+    def _request(payload: Any, push: Any | None = None) -> SendMessageRequest:
         text = payload if isinstance(payload, str) else json.dumps(payload, default=str)
         message = Message(
             role=Role.ROLE_USER,
             parts=[Part(text=text)],
             message_id=uuid.uuid4().hex,
         )
-        return SendMessageRequest(message=message)
+        request = SendMessageRequest(message=message)
+        if push is not None:
+            # Register the market's A2A push-notification webhook for the task
+            # created by this message (per-trade token, verified on arrival).
+            request.configuration.CopyFrom(
+                SendMessageConfiguration(task_push_notification_config=push)
+            )
+        return request
 
-    async def _send(self, client, payload: Any) -> tuple[Message | None, Any, list[str]]:
+    async def _send(
+        self, client, payload: Any, push: Any | None = None
+    ) -> tuple[Message | None, Any, list[str]]:
         """Send message/send-stream; return (reply, final_task, event_trace).
 
         Artifact updates arrive as separate streaming events; they are merged
@@ -89,7 +105,7 @@ class A2AConnector:
         reply = None
         events: list[str] = []
         artifacts = []
-        async for resp in client.send_message(self._request(payload)):
+        async for resp in client.send_message(self._request(payload, push)):
             if resp.HasField("message"):
                 reply = resp.message
                 events.append("message")
@@ -138,10 +154,12 @@ class A2AConnector:
             )
         return InvocationResult(ok=False, error="seller returned an empty response")
 
-    def start_task(self, endpoint_url: str, payload: Any) -> SellerTaskSnapshot:
+    def start_task(
+        self, endpoint_url: str, payload: Any, push: Any | None = None
+    ) -> SellerTaskSnapshot:
         try:
             reply, task, events = asyncio.run(
-                self._run(endpoint_url, lambda client: self._send(client, payload))
+                self._run(endpoint_url, lambda client: self._send(client, payload, push))
             )
         except Exception as exc:
             return SellerTaskSnapshot(state="FAILED", error=f"a2a error: {exc}")

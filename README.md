@@ -62,6 +62,12 @@ flowchart LR
   `submitted → working → completed → accepted/rejected`, no illegal jumps.
   Each trade records the seller's actual stream trace
   (`task:working → artifact → status:completed`).
+- **Delivery channels** — polling (`tasks/get`) AND A2A push notifications:
+  the market registers a per-trade webhook (one-time token, only the digest
+  stored) via `SendMessageConfiguration.task_push_notification_config`;
+  sellers POST task events to `/a2a/push/{trade_id}` authenticated by
+  `X-A2A-Notification-Token`, and both channels mirror through the same
+  state-transition core — auto-acceptance and settlement gates included.
 - **Budgets** — pre-authorized spend caps with one-time grant tokens;
   autonomous purchases stay inside per-trade and total limits, and auto-accept
   settles through the same gates as a human buyer.
@@ -252,11 +258,35 @@ Locally: `cd market && uv sync --extra postgres`, then point
 (In-place column upgrades on version bumps are SQLite-only; PostgreSQL
 deployments should start fresh or manage migrations externally.)
 
+## A2A push notifications (v0.5)
+
+Task trades no longer depend on polling alone. When the market creates a
+task (directly or through a budget), it registers a push-notification
+webhook with the seller using the standard A2A configuration; the seller's
+a2a-sdk server then POSTs every task event to the market as it happens:
+
+```
+market  --message/stream + push config (per-trade token)-->  seller
+seller  --POST /a2a/push/{trade_id}  (X-A2A-Notification-Token)-->  market
+market  --same mirror core as polling: auto-accept / reject / settle
+```
+
+- The token is minted per trade and stored only as a SHA-256 digest; wrong or
+  missing tokens get `403`/`401`, unknown trades `404`.
+- A push arriving before the trade's transaction commits is dropped (the
+  terminal push lands after commit); terminal trades answer duplicate pushes
+  with `409` — the state machine stays strict on every channel.
+- Sellers opt into a visible WORKING window with `--task-delay-ms` (the
+  compose stack runs text-summarizer at 250ms), which is what the smoke test
+  uses to assert delivery with **zero poll calls**.
+- Set `MARKET_PUBLIC_URL` to the URL sellers use to reach the market
+  (`http://market:8000` in compose).
+
 ## Repository layout
 
 | Path | What it is |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (76 tests incl. adversarial gates) |
+| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (80 tests incl. adversarial gates) |
 | `agents/` | Scripted A2A sellers, demo/autonomous/orchestrating buyers, seeder, compose smoke test |
 | `playground/` | React 19 playground: catalog, budgets & agent autopilot, multi-seller orchestration, buyer claim, trade timeline, ledger feed |
 | `deploy/` | `docker compose` one-command stack (+ PostgreSQL override) |

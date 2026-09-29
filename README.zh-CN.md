@@ -58,6 +58,10 @@ flowchart LR
   市场严格状态机：`submitted → working → completed → accepted/rejected`，
   禁止非法跳转；每笔交易记录卖方真实的流事件轨迹
   （`task:working → artifact → status:completed`）。
+- **交付通道** —— 轮询（`tasks/get`）与 A2A push-notification 并存：市场通过
+  标准 A2A 配置为每笔任务注册 webhook（一次性 token，仅存摘要）；卖家把任务
+  事件 POST 到 `/a2a/push/{trade_id}`（`X-A2A-Notification-Token` 鉴权），
+  两条通道共用同一状态镜像内核——auto-accept 与结算门完全一致。
 - **预算** —— 预授权消费上限 + 一次性 grant token；自主采购被单笔与总量两道
   上限约束，自动验收与人工验收走同一套结算门。
 - **身份** —— buyer ref 可认领：`POST /buyers` 发一次性 API token（库里只存
@@ -233,11 +237,31 @@ docker compose -f deploy/docker-compose.yml \
 `postgresql+psycopg://bazaar:bazaar@localhost:5432/bazaar`。（版本升级时的
 原地补列仅支持 SQLite；PostgreSQL 部署应从全新库开始或自行管理迁移。）
 
+## A2A push-notification（v0.5）
+
+任务交易不再只靠轮询。市场创建任务（直接或经预算）时，按标准 A2A 配置向
+卖家注册推送 webhook；卖家的 a2a-sdk 服务端随事件实时 POST 给市场：
+
+```
+市场  --message/stream + push 配置（按交易 token）-->  卖家
+卖家  --POST /a2a/push/{trade_id}（X-A2A-Notification-Token）-->  市场
+市场  --与轮询同一镜像内核：auto-accept / 拒收 / 结算
+```
+
+- token 按交易发放、仅存 SHA-256 摘要；错误/缺失得 `403`/`401`，未知交易
+  `404`。
+- 早于交易事务提交的推送会被丢弃（终态推送在提交后到达）；已终局交易对
+  重复推送回 `409`——每条通道上状态机都保持严格。
+- 卖家用 `--task-delay-ms` 制造可见的 WORKING 窗口（compose 的
+  text-summarizer 为 250ms），smoke 以此断言**零轮询**完成交付。
+- `MARKET_PUBLIC_URL` 指定卖家可达的市场地址（compose 内为
+  `http://market:8000`）。
+
 ## 仓库结构
 
 | 路径 | 内容 |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（76 个测试，含对抗门） |
+| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（80 个测试，含对抗门） |
 | `agents/` | 脚本化 A2A 卖方、演示/自主/编排买方、播种器、compose 冒烟测试 |
 | `playground/` | React 19 Playground：目录、预算与 Agent 自动采购、多卖方编排、买方认领、交易时间线、账本流水 |
 | `deploy/` | `docker compose` 一键全栈（+ PostgreSQL 覆盖文件） |

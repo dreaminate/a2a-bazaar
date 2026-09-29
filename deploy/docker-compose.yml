@@ -20,6 +20,8 @@ services:
       # Demo listings stay online for a day without heartbeats (demo TTL).
       MARKET_HEARTBEAT_TTL_SECONDS: "86400"
       MARKET_SEED_BAZ: "1000"
+      # How sellers reach this market for A2A push notifications.
+      MARKET_PUBLIC_URL: "http://market:8000"
     ports:
       - "${MARKET_PORT:-8000}:8000"
 
@@ -37,7 +39,7 @@ services:
     command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "csv-analyzer", "--port", "9004", "--public-url", "http://seller-csv-analyzer:9004/"]
   seller-text-summarizer:
     <<: *agents-build
-    command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "text-summarizer", "--port", "9005", "--public-url", "http://seller-text-summarizer:9005/"]
+    command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "text-summarizer", "--port", "9005", "--public-url", "http://seller-text-summarizer:9005/", "--task-delay-ms", "250"]
 
   seller-llm-writer:
     <<: *agents-build

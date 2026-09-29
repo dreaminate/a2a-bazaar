@@ -61,6 +61,10 @@ class Trade(Base):
     # Ordered trace of the seller's A2A stream for this trade, e.g.
     # ["task:working", "artifact", "status:completed"] (v0.2 streaming).
     events_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # SHA-256 digest of the per-trade A2A push-notification token: the seller
+    # presents it (X-A2A-Notification-Token) when POSTing task updates to the
+    # market webhook. Null when the trade was created without push configured.
+    push_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Price snapshot at trade creation; later listing edits don't touch open trades.
     pricing_model: Mapped[str] = mapped_column(String(20))
     price_amount: Mapped[int] = mapped_column(Integer)

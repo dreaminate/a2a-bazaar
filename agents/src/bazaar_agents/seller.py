@@ -13,10 +13,12 @@ fast enough for demos, but semantically a real task lifecycle.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import uuid
 from typing import Any
 
+import httpx
 import uvicorn
 from a2a.server.agent_execution.agent_executor import AgentExecutor
 from a2a.server.agent_execution.context import RequestContext
@@ -26,6 +28,10 @@ from a2a.server.routes.agent_card_routes import create_agent_card_routes
 from a2a.server.routes.fastapi_routes import add_a2a_routes_to_fastapi
 from a2a.server.routes.jsonrpc_routes import create_jsonrpc_routes
 from a2a.server.routes.rest_routes import create_rest_routes
+from a2a.server.tasks.base_push_notification_sender import BasePushNotificationSender
+from a2a.server.tasks.inmemory_push_notification_config_store import (
+    InMemoryPushNotificationConfigStore,
+)
 from a2a.server.tasks.inmemory_task_store import InMemoryTaskStore
 from a2a.types import (
     AgentCard,
@@ -83,14 +89,18 @@ def _input_payload(context: RequestContext) -> Any:
 class SkillExecutor(AgentExecutor):
     """Runs one deterministic skill and answers over the A2A event queue."""
 
-    def __init__(self, spec: SellerSpec) -> None:
+    def __init__(self, spec: SellerSpec, task_delay_ms: int = 0) -> None:
         self._spec = spec
+        # A visible WORKING window: with a delay, the market's streaming
+        # request sees WORKING first and the terminal state arrives via A2A
+        # push notification — the exact flow push exists for.
+        self._task_delay = max(0, task_delay_ms) / 1000.0
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
-        result = run_skill(self._spec, _input_payload(context))
         message = context.message
         context_id = message.context_id if message else ""
         if self._spec.pricing_model == "per_call":
+            result = run_skill(self._spec, _input_payload(context))
             reply = Message(
                 role=Role.ROLE_AGENT,
                 parts=[_json_part(result)],
@@ -108,6 +118,9 @@ class SkillExecutor(AgentExecutor):
                 status=TaskStatus(state=TaskState.TASK_STATE_WORKING),
             )
         )
+        if self._task_delay:
+            await asyncio.sleep(self._task_delay)
+        result = run_skill(self._spec, _input_payload(context))
         await event_queue.enqueue_event(
             TaskArtifactUpdateEvent(
                 task_id=task_id,
@@ -132,12 +145,21 @@ class SkillExecutor(AgentExecutor):
         return None
 
 
-def build_seller_app(spec: SellerSpec, public_url: str) -> FastAPI:
+def build_seller_app(
+    spec: SellerSpec, public_url: str, *, task_delay_ms: int = 0
+) -> FastAPI:
     card = build_agent_card(spec, public_url)
+    # A2A push notifications: buyers (the market) may register a webhook per
+    # task; the SDK then POSTs every task event to it, authenticated by the
+    # per-task token from the push config.
+    push_config_store = InMemoryPushNotificationConfigStore()
+    push_sender = BasePushNotificationSender(httpx.AsyncClient(), push_config_store)
     handler = DefaultRequestHandlerV2(
-        agent_executor=SkillExecutor(spec),
+        agent_executor=SkillExecutor(spec, task_delay_ms),
         task_store=InMemoryTaskStore(),
         agent_card=card,
+        push_config_store=push_config_store,
+        push_sender=push_sender,
     )
     app = FastAPI(title=f"a2a-bazaar seller: {spec.name}", version="1.0.0")
 
@@ -164,10 +186,17 @@ def main() -> None:
         help="Base URL other services use to reach this agent (card interface URL)",
     )
     parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument(
+        "--task-delay-ms",
+        type=int,
+        default=0,
+        help="per_task sellers wait this long in WORKING before delivering "
+        "(makes the push-notification flow observable)",
+    )
     args = parser.parse_args()
 
     spec = SELLER_BY_KEY[args.spec]
-    app = build_seller_app(spec, args.public_url)
+    app = build_seller_app(spec, args.public_url, task_delay_ms=args.task_delay_ms)
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
 

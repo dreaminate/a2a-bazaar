@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
@@ -190,7 +191,13 @@ def create_task(
     seed_baz: int = Depends(get_seed_baz),
 ) -> TradeView:
     guard_buyer(request, session, payload.buyer_ref)
-    return service.create_task(session, payload, connector, seed_baz=seed_baz)
+    return service.create_task(
+        session,
+        payload,
+        connector,
+        seed_baz=seed_baz,
+        public_url=request.app.state.settings.public_url,
+    )
 
 
 @router.post("/trades/tasks/{trade_id}/poll", response_model=TradeView)
@@ -306,6 +313,7 @@ def revoke_budget(
 def buy_within_budget(
     budget_id: str,
     payload: BudgetBuyRequest,
+    request: Request,
     session: Session = Depends(get_session),
     invoker: AgentInvoker = Depends(get_invoker),
     connector: TaskConnector = Depends(get_connector),
@@ -318,7 +326,93 @@ def buy_within_budget(
         invoker,
         connector,
         seed_baz=seed_baz,
+        public_url=request.app.state.settings.public_url,
     )
+
+
+@router.post("/a2a/push/{trade_id}", response_model=TradeView)
+async def a2a_push(
+    trade_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> TradeView:
+    """A2A push-notification webhook: sellers POST task updates here.
+
+    Authenticated by the PER-TRADE token the market issued when the task was
+    created (SendMessageConfiguration.task_push_notification_config); the
+    seller presents it in the X-A2A-Notification-Token header. Same mirror
+    core as polling — auto-acceptance and settlement gates apply unchanged.
+    """
+    import hashlib
+    import hmac as hmac_mod
+
+    from market.trading.models import Trade as TradeModel
+
+    trade = session.get(TradeModel, trade_id)
+    if trade is None:
+        raise TradingError("trade_not_found", f"no trade '{trade_id}'", 404)
+    token = request.headers.get("X-A2A-Notification-Token")
+    if not token:
+        raise TradingError(
+            "push_token_required",
+            "supply the per-trade token in 'X-A2A-Notification-Token'",
+            401,
+        )
+    if not trade.push_token_hash or not hmac_mod.compare_digest(
+        hashlib.sha256(token.encode()).hexdigest(), trade.push_token_hash
+    ):
+        raise TradingError("push_token_rejected", "push token rejected", 403)
+
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    state, result = _extract_push(body)
+    if state is None:  # artifact-only update: nothing to mirror yet
+        return service.get_trade(session, trade_id)
+    return service.apply_push_notification(session, trade_id, state, result)
+
+
+def _extract_push(body: Any) -> tuple[str | None, Any]:
+    """Extract (state, result) from an A2A StreamResponse push payload.
+
+    The body is the JSON of a StreamResponse oneof: task / statusUpdate /
+    artifactUpdate (protobuf JSON, camelCase). Artifact updates carry no new
+    state — the result arrives with the terminal task/status event.
+    """
+    if not isinstance(body, dict):
+        return None, None
+    if isinstance(body.get("task"), dict):
+        task = body["task"]
+        status = task.get("status") or {}
+        state = (status.get("state") or "").upper() or None
+        if not state:
+            return None, None
+        result = None
+        artifacts = task.get("artifacts") or []
+        texts = [
+            p.get("text")
+            for artifact in artifacts
+            for p in artifact.get("parts", [])
+            if isinstance(p, dict) and p.get("text")
+        ]
+        if texts:
+            import json as json_mod
+
+            try:
+                result = (
+                    json_mod.loads(texts[0])
+                    if len(texts) == 1
+                    else [json_mod.loads(t) for t in texts]
+                )
+            except ValueError:
+                result = texts[0] if len(texts) == 1 else texts
+        return state, result
+    if isinstance(body.get("statusUpdate"), dict):
+        status = body["statusUpdate"].get("status") or {}
+        state = (status.get("state") or "").upper() or None
+        return state, None
+    return None, None
 
 
 @router.get("/ledger", response_model=LedgerListResponse)

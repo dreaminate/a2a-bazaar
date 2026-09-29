@@ -29,6 +29,9 @@ class Settings:
     # plus task polling). Raise it above BAZAAR_LLM_TIMEOUT_SECONDS when
     # running slow LLM-backed sellers.
     seller_timeout_seconds: float = 15.0
+    # How SELLERS reach this market for A2A push notifications (the webhook
+    # URL the market registers per task trade). In compose: http://market:8000.
+    public_url: str = "http://127.0.0.1:8000"
     # Mock-currency seed granted to a buyer account on first use.
     seed_baz: int = 1000
     # When False, every buyer must be registered (POST /buyers) before any
@@ -58,6 +61,7 @@ def get_settings() -> Settings:
         seller_timeout_seconds=float(
             os.environ.get("MARKET_SELLER_TIMEOUT_SECONDS", Settings.seller_timeout_seconds),
         ),
+        public_url=os.environ.get("MARKET_PUBLIC_URL", Settings.public_url).rstrip("/"),
         seed_baz=max(0, int(os.environ.get("MARKET_SEED_BAZ", Settings.seed_baz))),
         allow_unclaimed=os.environ.get("MARKET_ALLOW_UNCLAIMED", "true").lower()
         not in ("false", "0", "no"),

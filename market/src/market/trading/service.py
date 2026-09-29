@@ -10,6 +10,7 @@ Money rules enforced here (each adversarially tested):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from datetime import datetime
@@ -223,8 +224,14 @@ def create_task(
     seed_baz: int,
     now: datetime | None = None,
     budget: Budget | None = None,
+    public_url: str | None = None,
 ) -> TradeView:
-    """Async path: hold funds, start a real A2A task at the seller, track it."""
+    """Async path: hold funds, start a real A2A task at the seller, track it.
+
+    With `public_url` set, the market also registers an A2A push-notification
+    webhook for this trade (per-trade token; only its digest is stored) so the
+    seller can deliver state updates without being polled.
+    """
     now = now or utcnow()
     listing = _get_active_listing(session, payload.listing_id)
     if listing.pricing_model != "per_task":
@@ -249,7 +256,17 @@ def create_task(
     if budget is not None and budget_committed_baz(session, budget.id) > budget.total_limit:
         return _reject_overspent_budget(session, trade, budget, now=now)
 
-    snapshot = connector.start_task(listing.endpoint_url, payload.input)
+    push_config = None
+    if public_url:
+        from a2a.types import TaskPushNotificationConfig
+
+        push_token = uuid.uuid4().hex
+        trade.push_token_hash = hashlib.sha256(push_token.encode()).hexdigest()
+        push_config = TaskPushNotificationConfig(
+            url=f"{public_url}/a2a/push/{trade.id}", token=push_token
+        )
+
+    snapshot = connector.start_task(listing.endpoint_url, payload.input, push=push_config)
     trade.updated_at = now
     if snapshot.state in ("FAILED", "CANCELED", "REJECTED") or snapshot.error:
         # The task never started: fail the trade and refund the hold.
@@ -272,6 +289,38 @@ def create_task(
     # SUBMITTED (or any other live state): the trade stays parked as
     # "submitted" until a poll or a seller event advances it.
     return _trade_view(trade)
+
+
+def _mirror_seller_state(
+    session: Session,
+    trade: Trade,
+    state: str,
+    result: object,
+    *,
+    error: str | None,
+    now: datetime,
+) -> None:
+    """Mirror a seller-side A2A task state into the trade state machine.
+
+    The single state-transition core shared by BOTH delivery channels:
+    polling (`poll_task`) and A2A push notifications
+    (`apply_push_notification`). No money rule lives here that does not also
+    live on the other path.
+    """
+    trade.updated_at = now
+    if state in ("COMPLETED", "FAILED", "CANCELED", "REJECTED"):
+        if trade.status == "submitted":
+            _transition(trade, "working")
+        _transition(trade, "completed")
+        if state == "COMPLETED":
+            trade.result_json = _dump(result)
+            _maybe_auto_accept(session, trade, now=now)
+        else:
+            # Seller-side failure surfaces as a deliverable the buyer can reject
+            # (refund) rather than silently vanishing funds.
+            trade.result_json = _dump({"seller_status": state, "detail": error})
+    elif state == "WORKING" and trade.status == "submitted":
+        _transition(trade, "working")
 
 
 def poll_task(
@@ -298,22 +347,37 @@ def poll_task(
         )
 
     snapshot = connector.poll_task(trade.seller_endpoint, trade.seller_task_id)
-    trade.updated_at = now
-    if snapshot.state in ("COMPLETED", "FAILED", "CANCELED", "REJECTED"):
-        if trade.status == "submitted":
-            _transition(trade, "working")
-        _transition(trade, "completed")
-        if snapshot.state == "COMPLETED":
-            trade.result_json = _dump(snapshot.result)
-            _maybe_auto_accept(session, trade, now=now)
-        else:
-            # Seller-side failure surfaces as a deliverable the buyer can reject
-            # (refund) rather than silently vanishing funds.
-            trade.result_json = _dump(
-                {"seller_status": snapshot.state, "detail": snapshot.error}
-            )
-    elif snapshot.state == "WORKING" and trade.status == "submitted":
-        _transition(trade, "working")
+    _mirror_seller_state(
+        session, trade, snapshot.state, snapshot.result,
+        error=snapshot.error, now=now,
+    )
+    return _trade_view(trade)
+
+
+def apply_push_notification(
+    session: Session,
+    trade_id: str,
+    state: str,
+    result: object,
+    *,
+    error: str | None = None,
+    now: datetime | None = None,
+) -> TradeView:
+    """Apply an authenticated A2A push notification to its task trade.
+
+    Token verification happens at the route (`/a2a/push/{trade_id}`); this is
+    the state side — same mirror core as polling, so auto-acceptance, the
+    errored-deliverable gate and all settlement discipline apply unchanged.
+    """
+    now = now or utcnow()
+    trade = _get_trade(session, trade_id)
+    if trade.kind != "task":
+        raise TradingError("not_a_task", f"trade '{trade_id}' is a {trade.kind}", 409)
+    if trade.status in ("accepted", "rejected"):
+        raise TradingError(
+            "invalid_transition", f"task '{trade_id}' is already {trade.status}", 409
+        )
+    _mirror_seller_state(session, trade, state, result, error=error, now=now)
     return _trade_view(trade)
 
 
@@ -527,6 +591,7 @@ def _trade_view(trade: Trade) -> TradeView:
 __all__ = [
     "TradingError",
     "accept_task",
+    "apply_push_notification",
     "create_call",
     "create_task",
     "get_trade",

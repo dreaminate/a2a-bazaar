@@ -40,7 +40,12 @@ class AgentInvoker(Protocol):
 
 
 class TaskConnector(Protocol):
-    def start_task(self, endpoint_url: str, payload: Any) -> SellerTaskSnapshot: ...
+    def start_task(
+        self,
+        endpoint_url: str,
+        payload: Any,
+        push: Any | None = None,
+    ) -> SellerTaskSnapshot: ...
 
     def poll_task(self, endpoint_url: str, a2a_task_id: str) -> SellerTaskSnapshot: ...
 
@@ -96,7 +101,9 @@ class FakeInvoker:
             return self.result
         return InvocationResult(ok=True, output={"echo": payload})
 
-    def start_task(self, endpoint_url: str, payload: Any) -> SellerTaskSnapshot:
+    def start_task(
+        self, endpoint_url: str, payload: Any, push: Any | None = None
+    ) -> SellerTaskSnapshot:
         return self.task_start
 
     def poll_task(self, endpoint_url: str, a2a_task_id: str) -> SellerTaskSnapshot:

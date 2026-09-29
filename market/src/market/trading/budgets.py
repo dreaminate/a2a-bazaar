@@ -147,6 +147,7 @@ def buy_within_budget(
     *,
     seed_baz: int,
     now: datetime | None = None,
+    public_url: str | None = None,
 ) -> TradeView:
     """Autonomous purchase: authorize against the budget, then trade as usual.
 
@@ -240,6 +241,7 @@ def buy_within_budget(
         seed_baz=seed_baz,
         now=now,
         budget=budget,
+        public_url=public_url,
     )
 
 

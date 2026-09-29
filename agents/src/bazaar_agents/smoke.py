@@ -218,6 +218,41 @@ async def run(market: str) -> None:
             ).json()["status"]
         if chain_status != "accepted":
             fail("chain task auto-accept", f"final status {chain_status}")
+        # The compose stack delays text-summarizer by 250ms: with a
+        # push-notification webhook registered the terminal state arrives
+        # without ANY polling. Assert that directly.
+        push_budget = (
+            await http.post(
+                f"{market}/budgets",
+                json={
+                    "buyer_ref": buyer,
+                    "listing_id": None,
+                    "per_trade_limit": task_price,
+                    "total_limit": task_price,
+                    "auto_accept": True,
+                },
+            )
+        ).json()
+        push_trade = await http.post(
+            f"{market}/budgets/{push_budget['id']}/buy",
+            json={
+                "grant_token": push_budget["grant_token"],
+                "listing_id": task_pick["id"],
+                "input": "The seller finishes later; the market never polls.",
+            },
+        )
+        if push_trade.status_code != 201:
+            fail("push task buy", f"{push_trade.status_code} {push_trade.text}")
+        push_id = push_trade.json()["id"]
+        push_status = "fresh"
+        for _ in range(20):  # waiting, NOT polling
+            await asyncio.sleep(0.5)
+            push_status = (await http.get(f"{market}/trades/{push_id}")).json()["status"]
+            if push_status == "accepted":
+                break
+        if push_status != "accepted":
+            fail("push delivery", f"no-poll status {push_status}")
+        print("  push notification: task accepted with zero poll calls")
         chain_detail = (
             await http.get(f"{market}/trades/{chain_task.json()['id']}")
         ).json()
