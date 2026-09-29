@@ -16,6 +16,8 @@ import time
 
 import httpx
 
+from bazaar_agents.identity import bearer, fresh_ref, register_buyer
+
 EXPECTED_SELLERS = 5
 
 
@@ -37,7 +39,32 @@ async def wait_healthy(http: httpx.AsyncClient, market: str, timeout: float = 90
 
 
 async def run(market: str) -> None:
-    async with httpx.AsyncClient(timeout=20.0) as http:
+    buyer = fresh_ref("smoke")
+    await wait_healthy(httpx.AsyncClient(timeout=20.0), market)  # cheap probe
+    async with httpx.AsyncClient(timeout=20.0) as plain:
+        token = await register_buyer(plain, market, buyer)
+    print(f"  buyer: {buyer} registered (claimed identity, API token held)")
+
+    # Auth gates: a claimed buyer without (or with a wrong) token is refused.
+    async with httpx.AsyncClient(timeout=20.0) as bare:
+        listings0 = (await bare.get(f"{market}/listings", params={"sort": "price_asc"})).json()
+        probe = listings0["items"][0]
+        no_token = await bare.post(
+            f"{market}/trades/calls",
+            json={"listing_id": probe["id"], "buyer_ref": buyer},
+        )
+        if no_token.status_code != 401:
+            fail("buyer auth", f"missing token: expected 401, got {no_token.status_code}")
+        bad_token = await bare.post(
+            f"{market}/trades/calls",
+            json={"listing_id": probe["id"], "buyer_ref": buyer},
+            headers={"Authorization": "Bearer baz_forged"},
+        )
+        if bad_token.status_code != 403:
+            fail("buyer auth", f"wrong token: expected 403, got {bad_token.status_code}")
+    print("  buyer auth: missing token -> 401, forged token -> 403")
+
+    async with httpx.AsyncClient(timeout=20.0, headers=bearer(token)) as http:
         await wait_healthy(http, market)
 
         listings = (await http.get(f"{market}/listings", params={"sort": "price_asc"})).json()
@@ -55,7 +82,7 @@ async def run(market: str) -> None:
             f"{market}/trades/calls",
             json={
                 "listing_id": cheapest_call["id"],
-                "buyer_ref": "smoke",
+                "buyer_ref": buyer,
                 "input": "the quick brown fox jumps over the lazy dog",
             },
         )
@@ -69,7 +96,7 @@ async def run(market: str) -> None:
 
         task = await http.post(
             f"{market}/trades/tasks",
-            json={"listing_id": task_pick["id"], "buyer_ref": "smoke", "input": (
+            json={"listing_id": task_pick["id"], "buyer_ref": buyer, "input": (
                 "Agents list capabilities on the market. "
                 "Buyers discover them and compare prices. "
                 "A trade freezes funds in escrow until acceptance."
@@ -94,13 +121,13 @@ async def run(market: str) -> None:
         print(f"  async task: delivered and completed ({task_price} BAZ held)")
 
         accept = await http.post(
-            f"{market}/trades/tasks/{task_id}/accept", json={"buyer_ref": "smoke"}
+            f"{market}/trades/tasks/{task_id}/accept", json={"buyer_ref": buyer}
         )
         if accept.status_code != 200 or accept.json()["status"] != "accepted":
             fail("accept", f"{accept.status_code} {accept.text}")
         print("  acceptance: escrow settled to seller")
 
-        balance = (await http.get(f"{market}/accounts/smoke")).json()["balance"]
+        balance = (await http.get(f"{market}/accounts/{buyer}")).json()["balance"]
         expected = 1000 - call_price - task_price
         if balance != expected:
             fail("balance", f"smoke buyer has {balance} BAZ, expected {expected}")
@@ -116,7 +143,7 @@ async def run(market: str) -> None:
             await http.post(
                 f"{market}/budgets",
                 json={
-                    "buyer_ref": "smoke",
+                    "buyer_ref": buyer,
                     "listing_id": cheapest_call["id"],
                     "per_trade_limit": call_price,
                     "total_limit": call_price,
@@ -148,7 +175,7 @@ async def run(market: str) -> None:
         )
         if forged.status_code != 403:
             fail("budget token gate", f"expected 403, got {forged.status_code}")
-        auto_balance = (await http.get(f"{market}/accounts/smoke")).json()["balance"]
+        auto_balance = (await http.get(f"{market}/accounts/{buyer}")).json()["balance"]
         if auto_balance != balance - call_price:
             fail(
                 "budget balance",
@@ -162,7 +189,7 @@ async def run(market: str) -> None:
             await http.post(
                 f"{market}/budgets",
                 json={
-                    "buyer_ref": "smoke",
+                    "buyer_ref": buyer,
                     "listing_id": None,
                     "per_trade_limit": task_price,
                     "total_limit": task_price,
@@ -198,7 +225,7 @@ async def run(market: str) -> None:
 
         chain_call = await http.post(
             f"{market}/trades/calls",
-            json={"listing_id": cheapest_call["id"], "buyer_ref": "smoke", "input": summary},
+            json={"listing_id": cheapest_call["id"], "buyer_ref": buyer, "input": summary},
         )
         if chain_call.status_code != 201 or chain_call.json()["status"] != "succeeded":
             fail("chain call", f"{chain_call.status_code} {chain_call.text}")

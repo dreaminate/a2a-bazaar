@@ -27,6 +27,9 @@ class Settings:
     heartbeat_ttl_seconds: float = 120.0
     # Mock-currency seed granted to a buyer account on first use.
     seed_baz: int = 1000
+    # When False, every buyer must be registered (POST /buyers) before any
+    # money moves — strict mode for operators; demos rely on the lenient True.
+    allow_unclaimed: bool = True
 
 
 def get_settings() -> Settings:
@@ -49,4 +52,6 @@ def get_settings() -> Settings:
             os.environ.get("MARKET_HEARTBEAT_TTL_SECONDS", Settings.heartbeat_ttl_seconds),
         ),
         seed_baz=max(0, int(os.environ.get("MARKET_SEED_BAZ", Settings.seed_baz))),
+        allow_unclaimed=os.environ.get("MARKET_ALLOW_UNCLAIMED", "true").lower()
+        not in ("false", "0", "no"),
     )

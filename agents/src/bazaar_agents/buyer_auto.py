@@ -24,7 +24,8 @@ import uuid
 
 import httpx
 
-BUYER = "auto-buyer"
+from bazaar_agents.identity import bearer, fresh_ref, register_buyer
+
 DEFAULT_CALL_INPUT = "autonomous agents shop within pre-authorized budgets"
 DEFAULT_TASK_INPUT = (
     "A buyer authorizes a budget once. Their agent then compares prices, buys "
@@ -37,8 +38,11 @@ def _fail(step: str, resp: httpx.Response) -> None:
     raise SystemExit(f"[auto-buyer] {step} failed: HTTP {resp.status_code} {resp.text}")
 
 
-async def run(market: str, budget_total: int, as_json: bool) -> dict:
+async def run(
+    market: str, budget_total: int, as_json: bool, buyer: str | None = None
+) -> dict:
     steps: list[str] = []
+    buyer = buyer or fresh_ref("auto")
 
     async def err_code(resp: httpx.Response) -> str:
         try:
@@ -46,7 +50,14 @@ async def run(market: str, budget_total: int, as_json: bool) -> dict:
         except (ValueError, KeyError):
             return f"HTTP {resp.status_code}"
 
-    async with httpx.AsyncClient(timeout=20.0) as http:
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as plain:
+            token = await register_buyer(plain, market, buyer)
+    except httpx.HTTPError as exc:
+        raise SystemExit(f"[auto-buyer] market unreachable: {exc}") from exc
+    steps.append(f"buyer '{buyer}' registered (claimed identity, API token held)")
+
+    async with httpx.AsyncClient(timeout=20.0, headers=bearer(token)) as http:
         listings = (await http.get(f"{market}/listings", params={"sort": "price_asc"})).json()
         per_call = [v for v in listings["items"] if v["pricing"]["model"] == "per_call"]
         per_task = [v for v in listings["items"] if v["pricing"]["model"] == "per_task"]
@@ -61,7 +72,7 @@ async def run(market: str, budget_total: int, as_json: bool) -> dict:
         grant = await http.post(
             f"{market}/budgets",
             json={
-                "buyer_ref": BUYER,
+                "buyer_ref": buyer,
                 "listing_id": None,
                 "per_trade_limit": task_price,
                 "total_limit": budget_total,
@@ -172,7 +183,7 @@ async def run(market: str, budget_total: int, as_json: bool) -> dict:
         return {
             "budget": final,
             "buyer_balance_baz": (
-                await http.get(f"{market}/accounts/{BUYER}")
+                await http.get(f"{market}/accounts/{buyer}")
             ).json()["balance"],
             "ledger_verify": verify,
             "steps": steps,
@@ -192,9 +203,12 @@ def main() -> None:
         "demo purchases, not for one more)",
     )
     parser.add_argument("--json", action="store_true", help="machine-readable output")
+    parser.add_argument("--buyer", help="buyer ref (default: a fresh registered identity per run)")
     args = parser.parse_args()
 
-    report = asyncio.run(run(args.market.rstrip("/"), args.budget_total, args.json))
+    report = asyncio.run(
+        run(args.market.rstrip("/"), args.budget_total, args.json, args.buyer)
+    )
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:

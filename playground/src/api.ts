@@ -12,6 +12,33 @@ import type {
 
 const BASE = "/api";
 
+/** Bearer credentials for a claimed buyer identity, persisted locally. */
+export interface BuyerCredentials {
+  ref: string;
+  token: string;
+}
+
+const CREDS_KEY = "bazaar.buyer";
+
+export function loadCredentials(): BuyerCredentials | null {
+  try {
+    const raw = localStorage.getItem(CREDS_KEY);
+    return raw ? (JSON.parse(raw) as BuyerCredentials) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCredentials(creds: BuyerCredentials | null): void {
+  if (creds) localStorage.setItem(CREDS_KEY, JSON.stringify(creds));
+  else localStorage.removeItem(CREDS_KEY);
+}
+
+function authHeaders(): Record<string, string> {
+  const creds = loadCredentials();
+  return creds ? { Authorization: `Bearer ${creds.token}` } : {};
+}
+
 async function get<T>(path: string): Promise<T> {
   const resp = await fetch(`${BASE}${path}`);
   if (!resp.ok) throw new Error(`GET ${path} -> HTTP ${resp.status}`);
@@ -21,7 +48,7 @@ async function get<T>(path: string): Promise<T> {
 async function post<T>(path: string, body?: unknown): Promise<T> {
   const resp = await fetch(`${BASE}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify(body ?? {}),
   });
   const text = await resp.text();
@@ -123,5 +150,15 @@ export const api = {
 
   revokeBudget(budgetId: string, buyer: string): Promise<Budget> {
     return post<Budget>(`/budgets/${budgetId}/revoke`, { buyer_ref: buyer });
+  },
+
+  buyerStatus(ref: string): Promise<{ ref: string; claimed: boolean }> {
+    return get<{ ref: string; claimed: boolean }>(
+      `/buyers/${encodeURIComponent(ref)}`,
+    );
+  },
+
+  registerBuyer(ref: string): Promise<{ ref: string; api_token: string }> {
+    return post<{ ref: string; api_token: string }>("/buyers", { ref });
   },
 };

@@ -159,3 +159,24 @@ class BudgetRevokeRequest(BaseModel):
 class BudgetListResponse(BaseModel):
     items: list[BudgetView]
     total: int
+
+
+# --- Buyer identities ----------------------------------------------------------
+
+
+class BuyerCreate(BaseModel):
+    ref: str = Field(min_length=1, max_length=100)
+
+
+class BuyerView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ref: str
+    claimed: bool
+    created_at: datetime | None = None
+
+
+class BuyerGrantView(BuyerView):
+    """Registration response: the API token appears here and nowhere else."""
+
+    api_token: str

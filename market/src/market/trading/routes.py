@@ -1,4 +1,4 @@
-"""HTTP surface for trading, accounts, and the ledger."""
+"""HTTP surface for trading, accounts, budgets, buyers, and the ledger."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from market import auth
 from market.timeutil import utcnow
 from market.trading import budgets as budget_service
 from market.trading import service
@@ -28,6 +29,9 @@ from market.trading.schemas import (
     BudgetListResponse,
     BudgetRevokeRequest,
     BudgetView,
+    BuyerCreate,
+    BuyerGrantView,
+    BuyerView,
     CallCreate,
     LedgerEntryView,
     LedgerListResponse,
@@ -59,6 +63,16 @@ def get_seed_baz(request: Request) -> int:
     return request.app.state.settings.seed_baz
 
 
+def guard_buyer(request: Request, session: Session, ref: str | None) -> None:
+    """Enforce claimed-buyer credentials for one money-affecting operation."""
+    auth.require_buyer(
+        session,
+        ref or "",
+        request.headers.get("Authorization"),
+        allow_unclaimed=request.app.state.settings.allow_unclaimed,
+    )
+
+
 async def trading_error_handler(_: Request, exc: TradingError) -> JSONResponse:
     return JSONResponse(
         status_code=exc.http_status,
@@ -82,8 +96,11 @@ def _account_view(session: Session, ref: str) -> AccountView:
 
 @router.post("/accounts", response_model=AccountView, status_code=201)
 def seed_account(
-    payload: AccountCreate, request: Request, session: Session = Depends(get_session)
+    payload: AccountCreate,
+    request: Request,
+    session: Session = Depends(get_session),
 ) -> AccountView:
+    guard_buyer(request, session, payload.ref)
     if account_balance(session, "buyer", payload.ref) > 0:
         raise TradingError(
             "account_exists", f"buyer '{payload.ref}' already holds funds", 409
@@ -100,6 +117,23 @@ def seed_account(
     return _account_view(session, payload.ref)
 
 
+# --- Buyer identities -----------------------------------------------------------
+
+
+@router.post("/buyers", response_model=BuyerGrantView, status_code=201)
+def register_buyer(
+    payload: BuyerCreate, session: Session = Depends(get_session)
+) -> BuyerGrantView:
+    ref, api_token = auth.register_buyer(session, payload.ref)
+    view = auth.buyer_view(session, ref)
+    return BuyerGrantView(**view, api_token=api_token)
+
+
+@router.get("/buyers/{ref}", response_model=BuyerView)
+def buyer_detail(ref: str, session: Session = Depends(get_session)) -> BuyerView:
+    return BuyerView(**auth.buyer_view(session, ref))
+
+
 @router.get("/accounts/{ref}", response_model=AccountView)
 def account_detail(ref: str, session: Session = Depends(get_session)) -> AccountView:
     return _account_view(session, ref)
@@ -108,20 +142,24 @@ def account_detail(ref: str, session: Session = Depends(get_session)) -> Account
 @router.post("/trades/calls", response_model=TradeView, status_code=201)
 def create_call(
     payload: CallCreate,
+    request: Request,
     session: Session = Depends(get_session),
     invoker: AgentInvoker = Depends(get_invoker),
     seed_baz: int = Depends(get_seed_baz),
 ) -> TradeView:
+    guard_buyer(request, session, payload.buyer_ref)
     return service.create_call(session, payload, invoker, seed_baz=seed_baz)
 
 
 @router.post("/trades/tasks", response_model=TradeView, status_code=201)
 def create_task(
     payload: TaskCreate,
+    request: Request,
     session: Session = Depends(get_session),
     connector: TaskConnector = Depends(get_connector),
     seed_baz: int = Depends(get_seed_baz),
 ) -> TradeView:
+    guard_buyer(request, session, payload.buyer_ref)
     return service.create_task(session, payload, connector, seed_baz=seed_baz)
 
 
@@ -143,15 +181,23 @@ def task_event(
 
 @router.post("/trades/tasks/{trade_id}/accept", response_model=TradeView)
 def accept(
-    trade_id: str, payload: AcceptRequest, session: Session = Depends(get_session)
+    trade_id: str,
+    payload: AcceptRequest,
+    request: Request,
+    session: Session = Depends(get_session),
 ) -> TradeView:
+    guard_buyer(request, session, service.get_trade(session, trade_id).buyer_ref)
     return service.accept_task(session, trade_id, payload)
 
 
 @router.post("/trades/tasks/{trade_id}/reject", response_model=TradeView)
 def reject(
-    trade_id: str, payload: RejectRequest, session: Session = Depends(get_session)
+    trade_id: str,
+    payload: RejectRequest,
+    request: Request,
+    session: Session = Depends(get_session),
 ) -> TradeView:
+    guard_buyer(request, session, service.get_trade(session, trade_id).buyer_ref)
     return service.reject_task(session, trade_id, payload)
 
 
@@ -174,8 +220,11 @@ def trade_detail(trade_id: str, session: Session = Depends(get_session)) -> Trad
 
 @router.post("/budgets", response_model=BudgetGrantView, status_code=201)
 def create_budget(
-    payload: BudgetCreate, session: Session = Depends(get_session)
+    payload: BudgetCreate,
+    request: Request,
+    session: Session = Depends(get_session),
 ) -> BudgetGrantView:
+    guard_buyer(request, session, payload.buyer_ref)
     view, grant_token = budget_service.create_budget(session, payload)
     return BudgetGrantView(**view.model_dump(), grant_token=grant_token)
 
@@ -197,8 +246,13 @@ def budget_detail(budget_id: str, session: Session = Depends(get_session)) -> Bu
 def revoke_budget(
     budget_id: str,
     payload: BudgetRevokeRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> BudgetView:
+    # The budget's owner is the identity that must present credentials.
+    guard_buyer(
+        request, session, budget_service.get_budget(session, budget_id).buyer_ref
+    )
     return budget_service.revoke_budget(session, budget_id, payload.buyer_ref)
 
 

@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type SortOrder } from "./api.ts";
+import {
+  api,
+  loadCredentials,
+  saveCredentials,
+  type SortOrder,
+} from "./api.ts";
 import type { Budget, Listing, Trade, VerifyReport, LedgerEntry } from "./types.ts";
 import type { NarrativeStep } from "./components/NarrativePanel.tsx";
 import { BudgetPanel } from "./components/BudgetPanel.tsx";
@@ -34,6 +39,8 @@ export default function App() {
   const [steps, setSteps] = useState<NarrativeStep[]>([]);
   const [playing, setPlaying] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [claimed, setClaimed] = useState<boolean | null>(null);
+  const [creds, setCreds] = useState(() => loadCredentials());
   const playingRef = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -64,10 +71,48 @@ export default function App() {
     return () => clearInterval(timer);
   }, [refresh]);
 
+  useEffect(() => {
+    // Track whether this playground buyer is a claimed identity.
+    api
+      .buyerStatus(BUYER)
+      .then((s) => setClaimed(s.claimed))
+      .catch(() => setClaimed(null));
+  }, [creds]);
+
   const say = useCallback((text: string, tone: NarrativeStep["tone"] = "info") => {
     const at = new Date().toLocaleTimeString();
     setSteps((prev) => [...prev, { at, text, tone }]);
   }, []);
+
+  const claimBuyer = useCallback(async () => {
+    setBusy(true);
+    try {
+      const grant = await api.registerBuyer(BUYER);
+      const next = { ref: BUYER, token: grant.api_token };
+      saveCredentials(next);
+      setCreds(next);
+      setClaimed(true);
+      say(
+        `Buyer '${BUYER}' claimed — API token stored locally; every money operation now carries it.`,
+        "ok",
+      );
+    } catch (err) {
+      say(
+        `Claim failed (${err instanceof Error ? err.message : String(err)}) — ` +
+          "already claimed in an earlier session? Reset the market database to re-claim.",
+        "bad",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }, [say]);
+
+  const forgetBuyer = useCallback(() => {
+    saveCredentials(null);
+    setCreds(null);
+    say(`Token forgotten — '${BUYER}' stays claimed at the market, requests go out bare.`);
+  }, [say]);
+
 
   const playDemo = useCallback(async () => {
     if (playingRef.current) return;
@@ -536,6 +581,23 @@ export default function App() {
             <span className={`chip ${verify.ok ? "ok" : "bad"}`}>
               ledger {verify.ok ? "verified" : "violations"}
             </span>
+          )}
+          <span className={`chip ${claimed ? "ok" : "warn"}`} title="Claimed buyers must present their API token for money operations">
+            buyer {claimed === null ? "?" : claimed ? "claimed 🔒" : "unclaimed"}
+          </span>
+          {claimed && !creds && (
+            <span className="chip bad" title="Reset the market database or claim a different ref">
+              token missing
+            </span>
+          )}
+          {claimed ? (
+            <button className="tiny" disabled={busy} onClick={forgetBuyer}>
+              forget token
+            </button>
+          ) : (
+            <button className="tiny" disabled={busy || claimed === null} onClick={claimBuyer}>
+              🔑 claim {BUYER}
+            </button>
           )}
         </div>
         {!marketUp && (

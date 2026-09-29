@@ -125,6 +125,22 @@ class LedgerEntry(Base):
 BUDGET_STATUSES = ("active", "revoked")
 
 
+class Buyer(Base):
+    """A claimed buyer identity: the root credential behind money operations.
+
+    Claiming is opt-in and one-way. Unclaimed buyer refs keep working key-free
+    (the zero-setup demo posture); once a ref appears here, every
+    money-affecting operation for it must present the matching API token.
+    Only the SHA-256 digest of the token is stored.
+    """
+
+    __tablename__ = "buyers"
+
+    ref: Mapped[str] = mapped_column(String(100), primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Budget(Base):
     __tablename__ = "budgets"
 

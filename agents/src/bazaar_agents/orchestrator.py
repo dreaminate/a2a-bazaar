@@ -20,9 +20,11 @@ import asyncio
 import json
 import sys
 import uuid
+from dataclasses import replace
 
 import httpx
 
+from bazaar_agents.identity import bearer, fresh_ref, register_buyer
 from bazaar_agents.planner import (
     DEMO_PLAN,
     Plan,
@@ -73,7 +75,14 @@ async def run(market: str, plan: Plan, as_json: bool) -> dict:
     steps_log: list[dict] = []
     narrative: list[str] = []
 
-    async with httpx.AsyncClient(timeout=20.0) as http:
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as plain:
+            token = await register_buyer(plain, market, plan.buyer_ref)
+    except httpx.HTTPError as exc:
+        raise SystemExit(f"[orchestrator] market unreachable: {exc}") from exc
+    narrative.append(f"buyer '{plan.buyer_ref}' registered (claimed identity)")
+
+    async with httpx.AsyncClient(timeout=20.0, headers=bearer(token)) as http:
         listings_resp = await http.get(
             f"{market}/listings", params={"sort": "price_asc"}
         )
@@ -194,6 +203,10 @@ def main() -> None:
         plan = _load_plan(args.plan) if args.plan else parse_plan(DEMO_PLAN)
     except (OSError, ValueError, PlanError) as exc:
         raise SystemExit(f"[orchestrator] bad plan: {exc}") from exc
+    if args.demo:
+        # The built-in demo claims a FRESH identity per run so it stays
+        # re-runnable against a long-lived market.
+        plan = replace(plan, buyer_ref=fresh_ref("orch"))
 
     report = asyncio.run(run(args.market.rstrip("/"), plan, args.json))
     if args.json:

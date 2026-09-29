@@ -19,6 +19,8 @@ import uuid
 
 import httpx
 
+from bazaar_agents.identity import bearer, fresh_ref, register_buyer
+
 DEFAULT_CALL_INPUT = "The a2a bazaar lets agents do business with each other."
 DEFAULT_TASK_INPUT = (
     "Agents list their capabilities on the market. Buyers discover them and compare "
@@ -31,9 +33,19 @@ def _fail(step: str, resp: httpx.Response) -> None:
     raise SystemExit(f"[buyer] {step} failed: HTTP {resp.status_code} {resp.text}")
 
 
-async def run(market: str, call_input: str, task_input: str, as_json: bool) -> dict:
+async def run(
+    market: str, call_input: str, task_input: str, as_json: bool, buyer: str | None = None
+) -> dict:
     steps: list[str] = []
-    async with httpx.AsyncClient(timeout=15.0) as http:
+    buyer = buyer or fresh_ref("demo")
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as plain:
+            # Claim a fresh identity so every run exercises the market's authn path.
+            token = await register_buyer(plain, market, buyer)
+    except httpx.HTTPError as exc:
+        raise SystemExit(f"[buyer] market unreachable: {exc}") from exc
+    steps.append(f"registered buyer '{buyer}' (claimed, API token held)")
+    async with httpx.AsyncClient(timeout=15.0, headers=bearer(token)) as http:
         health = await http.get(f"{market}/healthz")
         if health.status_code != 200:
             _fail("healthz", health)
@@ -56,7 +68,7 @@ async def run(market: str, call_input: str, task_input: str, as_json: bool) -> d
             f"{market}/trades/calls",
             json={
                 "listing_id": cheapest_call["id"],
-                "buyer_ref": "demo-buyer",
+                "buyer_ref": buyer,
                 "input": call_input,
             },
         )
@@ -71,7 +83,7 @@ async def run(market: str, call_input: str, task_input: str, as_json: bool) -> d
             f"{market}/trades/tasks",
             json={
                 "listing_id": cheapest_task["id"],
-                "buyer_ref": "demo-buyer",
+                "buyer_ref": buyer,
                 "input": task_input,
             },
         )
@@ -95,13 +107,13 @@ async def run(market: str, call_input: str, task_input: str, as_json: bool) -> d
 
         accept = await http.post(
             f"{market}/trades/tasks/{task_id}/accept",
-            json={"buyer_ref": "demo-buyer", "note": "demo acceptance"},
+            json={"buyer_ref": buyer, "note": "demo acceptance"},
         )
         if accept.status_code != 200:
             _fail("accept", accept)
         steps.append("buyer accepted -> escrow settled to seller")
 
-        balance = (await http.get(f"{market}/accounts/demo-buyer")).json()["balance"]
+        balance = (await http.get(f"{market}/accounts/{buyer}")).json()["balance"]
         ledger = (await http.get(f"{market}/ledger")).json()
         verify = (await http.get(f"{market}/ledger/verify")).json()
         if not verify["ok"]:
@@ -127,9 +139,12 @@ def main() -> None:
     parser.add_argument("--call-input", default=DEFAULT_CALL_INPUT)
     parser.add_argument("--task-input", default=DEFAULT_TASK_INPUT)
     parser.add_argument("--json", action="store_true", help="machine-readable output")
+    parser.add_argument("--buyer", help="buyer ref (default: a fresh registered identity per run)")
     args = parser.parse_args()
 
-    report = asyncio.run(run(args.market.rstrip("/"), args.call_input, args.task_input, args.json))
+    report = asyncio.run(
+        run(args.market.rstrip("/"), args.call_input, args.task_input, args.json, args.buyer)
+    )
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
