@@ -381,7 +381,12 @@ async def a2a_push(
         body = await request.json()
     except ValueError:
         body = {}
-    state, result = _extract_push(body)
+    state, result, seller_task_id = _extract_push(body)
+    if seller_task_id and not trade.seller_task_id:
+        # A parked trade (request timed out before the task id arrived) can
+        # poll again once any push reveals the seller-side id.
+        trade.seller_task_id = seller_task_id
+        session.flush()
     if state is None:  # artifact-only update: nothing to mirror yet
         return service.get_trade(session, trade_id)
     return service.apply_push_notification(session, trade_id, state, result)
@@ -395,22 +400,23 @@ def _normalize_a2a_state(raw: Any) -> str | None:
     return raw.upper().removeprefix("TASK_STATE_") or None
 
 
-def _extract_push(body: Any) -> tuple[str | None, Any]:
-    """Extract (state, result) from an A2A StreamResponse push payload.
+def _extract_push(body: Any) -> tuple[str | None, Any, str | None]:
+    """Extract (state, result, seller_task_id) from a push payload.
 
     The body is the JSON of a StreamResponse oneof: task / statusUpdate /
     artifactUpdate (protobuf JSON, camelCase, enum names like
     TASK_STATE_COMPLETED). Artifact updates carry no new state — the result
-    arrives with the terminal task/status event.
+    arrives with the terminal task/status event. The seller-side task id is
+    returned whenever present (used to un-park trades that lost it).
     """
     if not isinstance(body, dict):
-        return None, None
+        return None, None, None
     if isinstance(body.get("task"), dict):
         task = body["task"]
         status = task.get("status") or {}
         state = _normalize_a2a_state(status.get("state"))
         if not state:
-            return None, None
+            return None, None, task.get("id")
         result = None
         artifacts = task.get("artifacts") or []
         texts = [
@@ -430,11 +436,13 @@ def _extract_push(body: Any) -> tuple[str | None, Any]:
                 )
             except ValueError:
                 result = texts[0] if len(texts) == 1 else texts
-        return state, result
+        return state, result, task.get("id")
     if isinstance(body.get("statusUpdate"), dict):
-        status = body["statusUpdate"].get("status") or {}
-        return _normalize_a2a_state(status.get("state")), None
-    return None, None
+        update = body["statusUpdate"]
+        status = update.get("status") or {}
+        return _normalize_a2a_state(status.get("state")), None, update.get("taskId")
+    return None, None, None
+
 
 
 @router.get("/ledger", response_model=LedgerListResponse)

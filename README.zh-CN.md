@@ -254,8 +254,9 @@ docker compose -f deploy/docker-compose.yml \
   重复推送回 `409`——每条通道上状态机都保持严格。
 - **慢卖家不再判死。** 市场请求超时且已注册 webhook 时，交易驻留 `working`
   （事件轨迹记 `a2a:timeout-parked`），终态推送完成它——已用「2 秒卖家 +
-  1 秒超时」零轮询实测。轮询是手动解套通道；未配 webhook 则保持原有的
-  失败退款语义。
+  1 秒超时」零轮询实测。首个推送还会带回卖家侧任务 id，恢复轮询作为手动
+  解套通道；未配 webhook 则保持原有的失败退款语义。若卖家彻底消失且从未
+  推送，停车交易的资金滞留托管（可见、不会被静默退款）。
 - 卖家用 `--task-delay-ms` 制造可见的 WORKING 窗口（compose 的
   text-summarizer 为 250ms），smoke 以此断言**零轮询**完成交付。
 - `MARKET_PUBLIC_URL` 指定卖家可达的市场地址（compose 内为

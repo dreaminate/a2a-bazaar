@@ -312,3 +312,48 @@ def test_poll_of_a_timed_out_seller_is_a_no_op(client: TestClient) -> None:
     polled = client.post(f"/trades/tasks/{trade['id']}/poll")
     assert polled.status_code == 200
     assert polled.json()["status"] == "submitted"  # unchanged: seller is slow
+
+
+def test_push_backfills_the_seller_task_id_for_parked_trades(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A parked trade lost the seller task id (timeout before any event);
+    the first push reveals it, restoring the polling escape hatch."""
+    from market.trading.a2a_connector import SellerTaskSnapshot
+
+    listing_id = list_task(client, "park-id", 5)
+    from market.trading import service as svc
+
+    seq = iter(["b" * 32, KNOWN_TOKEN])
+
+    class UuidShim:
+        @staticmethod
+        def uuid4() -> _FakeU:
+            return _FakeU(next(seq))
+
+    monkeypatch.setattr(svc, "uuid", UuidShim)
+    client.app.state.invoker.task_start = SellerTaskSnapshot(
+        state="WORKING", timed_out=True, error="a2a timeout: nothing arrived"
+    )
+    trade = client.post(
+        "/trades/tasks", json={"listing_id": listing_id, "buyer_ref": "park-id"}
+    ).json()
+    assert trade["status"] == "working"  # parked
+
+    touched = client.post(
+        f"/a2a/push/{trade['id']}",
+        json={"statusUpdate": {"taskId": "seller-task-9",
+                                "status": {"state": "TASK_STATE_WORKING"}}},
+        headers=push_headers(KNOWN_TOKEN),
+    )
+    assert touched.status_code == 200
+    # The trade can now be resolved by polling if the seller never pushes again.
+    client.app.state.invoker.task_polls = [
+        SellerTaskSnapshot(
+            state="COMPLETED", a2a_task_id="seller-task-9", result={"late": True}
+        )
+    ]
+    polled = client.post(f"/trades/tasks/{trade['id']}/poll")
+    assert polled.status_code == 200
+    assert polled.json()["status"] == "completed"
+    assert polled.json()["result"] == {"late": True}

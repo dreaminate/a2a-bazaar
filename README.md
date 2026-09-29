@@ -279,9 +279,11 @@ market  --same mirror core as polling: auto-accept / reject / settle
 - **Slow sellers do not fail.** When the market's request times out mid-task
   and a webhook is registered, the trade parks in `working`
   (`a2a:timeout-parked` in its event trace) and the terminal push completes
-  it — verified with a 2s seller under a 1s timeout, zero polls. Polling is
-  the manual resolution path; without a webhook the old fail+refund
-  semantics apply.
+  it — verified with a 2s seller under a 1s timeout, zero polls. The first
+  push also reveals the seller-side task id, restoring polling as the manual
+  resolution path; without a webhook the old fail+refund semantics apply. If
+  a seller vanishes without ever pushing, its parked trades stay in escrow
+  (visible, not silently refunded).
 - Sellers opt into a visible WORKING window with `--task-delay-ms` (the
   compose stack runs text-summarizer at 250ms), which is what the smoke test
   uses to assert delivery with **zero poll calls**.
