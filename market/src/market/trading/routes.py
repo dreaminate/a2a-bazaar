@@ -237,15 +237,29 @@ def reject(
 
 @router.get("/trades", response_model=TradeListResponse)
 def list_trades(
+    request: Request,
     session: Session = Depends(get_session),
     limit: int = Query(200, ge=1, le=1000),
 ) -> TradeListResponse:
-    views = service.list_trades(session, limit=limit)
+    """Browse trades. Trades of CLAIMED buyers are visible only to those
+    buyers (present a valid token); anonymous viewers see unclaimed ones."""
+    viewer = auth.resolve_buyer(session, request.headers.get("Authorization"))
+    viewer_ref = viewer.ref if viewer is not None else None
+    views = [
+        v
+        for v in service.list_trades(session, limit=limit)
+        if viewer_ref == v.buyer_ref or not auth.is_claimed(session, v.buyer_ref)
+    ]
     return TradeListResponse(items=views, total=len(views))
 
 
 @router.get("/trades/{trade_id}", response_model=TradeView)
-def trade_detail(trade_id: str, session: Session = Depends(get_session)) -> TradeView:
+def trade_detail(
+    trade_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> TradeView:
+    guard_buyer(request, session, service.get_trade(session, trade_id).buyer_ref)
     return service.get_trade(session, trade_id)
 
 
@@ -373,19 +387,28 @@ async def a2a_push(
     return service.apply_push_notification(session, trade_id, state, result)
 
 
+def _normalize_a2a_state(raw: Any) -> str | None:
+    """Protobuf-JSON enums arrive as full names ('TASK_STATE_COMPLETED');
+    tolerate the bare name too. Returns 'COMPLETED'-style or None."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    return raw.upper().removeprefix("TASK_STATE_") or None
+
+
 def _extract_push(body: Any) -> tuple[str | None, Any]:
     """Extract (state, result) from an A2A StreamResponse push payload.
 
     The body is the JSON of a StreamResponse oneof: task / statusUpdate /
-    artifactUpdate (protobuf JSON, camelCase). Artifact updates carry no new
-    state — the result arrives with the terminal task/status event.
+    artifactUpdate (protobuf JSON, camelCase, enum names like
+    TASK_STATE_COMPLETED). Artifact updates carry no new state — the result
+    arrives with the terminal task/status event.
     """
     if not isinstance(body, dict):
         return None, None
     if isinstance(body.get("task"), dict):
         task = body["task"]
         status = task.get("status") or {}
-        state = (status.get("state") or "").upper() or None
+        state = _normalize_a2a_state(status.get("state"))
         if not state:
             return None, None
         result = None
@@ -410,8 +433,7 @@ def _extract_push(body: Any) -> tuple[str | None, Any]:
         return state, result
     if isinstance(body.get("statusUpdate"), dict):
         status = body["statusUpdate"].get("status") or {}
-        state = (status.get("state") or "").upper() or None
-        return state, None
+        return _normalize_a2a_state(status.get("state")), None
     return None, None
 
 

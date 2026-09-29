@@ -268,8 +268,22 @@ def create_task(
 
     snapshot = connector.start_task(listing.endpoint_url, payload.input, push=push_config)
     trade.updated_at = now
+    if snapshot.timed_out and trade.push_token_hash:
+        # The market's request timed out but the seller task is (probably)
+        # still running and a push webhook is registered: PARK in working and
+        # let the terminal state arrive via push. Polling remains the manual
+        # resolution path if the seller never pushes.
+        trade.seller_task_id = snapshot.a2a_task_id
+        trade.seller_endpoint = listing.endpoint_url
+        if trade.status == "submitted":
+            _transition(trade, "working")
+        events = json.loads(trade.events_json) if trade.events_json else []
+        events.append("a2a:timeout-parked (awaiting push)")
+        trade.events_json = _dump(events)
+        return _trade_view(trade)
     if snapshot.state in ("FAILED", "CANCELED", "REJECTED") or snapshot.error:
-        # The task never started: fail the trade and refund the hold.
+        # The task never started (or timed out with no push configured):
+        # fail the trade and refund the hold.
         trade.status = "failed"
         trade.error = snapshot.error or f"seller task entered {snapshot.state}"
         _refund(session, trade, memo="seller task failed to start", now=now)
@@ -347,6 +361,9 @@ def poll_task(
         )
 
     snapshot = connector.poll_task(trade.seller_endpoint, trade.seller_task_id)
+    if snapshot.timed_out:
+        # Seller slow, not failed: keep waiting (push may still deliver).
+        return _trade_view(trade)
     _mirror_seller_state(
         session, trade, snapshot.state, snapshot.result,
         error=snapshot.error, now=now,

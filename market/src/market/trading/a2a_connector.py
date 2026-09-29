@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 from a2a.client import ClientConfig, ClientFactory
+from a2a.client.errors import A2AClientTimeoutError
 from a2a.types import (
     GetTaskRequest,
     Message,
@@ -95,43 +96,51 @@ class A2AConnector:
 
     async def _send(
         self, client, payload: Any, push: Any | None = None
-    ) -> tuple[Message | None, Any, list[str]]:
-        """Send message/send-stream; return (reply, final_task, event_trace).
+    ) -> tuple[Message | None, Any, list[str], bool]:
+        """Send message/send-stream; return (reply, final_task, event_trace,
+        timed_out).
 
         Artifact updates arrive as separate streaming events; they are merged
         back onto the final task so downstream `_artifacts_result` sees them.
+        On a read TIMEOUT everything collected so far is kept (typically the
+        WORKING task event with its id) and `timed_out=True` is reported, so
+        callers can park the trade instead of failing it.
         """
         final_task = None
         reply = None
         events: list[str] = []
         artifacts = []
-        async for resp in client.send_message(self._request(payload, push)):
-            if resp.HasField("message"):
-                reply = resp.message
-                events.append("message")
-            elif resp.HasField("task"):
-                final_task = resp.task
-                events.append(f"task:{_state_name(resp.task.status.state).lower()}")
-            elif resp.HasField("status_update"):
-                final_task = _task_from_status(final_task, resp)
-                state = (
-                    _state_name(resp.status_update.status.state)
-                    if resp.status_update.HasField("status")
-                    else "unknown"
-                )
-                events.append(f"status:{state.lower()}")
-            elif resp.HasField("artifact_update"):
-                artifacts.append(resp.artifact_update.artifact)
-                events.append("artifact")
+        timed_out = False
+        try:
+            async for resp in client.send_message(self._request(payload, push)):
+                if resp.HasField("message"):
+                    reply = resp.message
+                    events.append("message")
+                elif resp.HasField("task"):
+                    final_task = resp.task
+                    events.append(f"task:{_state_name(resp.task.status.state).lower()}")
+                elif resp.HasField("status_update"):
+                    final_task = _task_from_status(final_task, resp)
+                    state = (
+                        _state_name(resp.status_update.status.state)
+                        if resp.status_update.HasField("status")
+                        else "unknown"
+                    )
+                    events.append(f"status:{state.lower()}")
+                elif resp.HasField("artifact_update"):
+                    artifacts.append(resp.artifact_update.artifact)
+                    events.append("artifact")
+        except (httpx.TimeoutException, TimeoutError, A2AClientTimeoutError):
+            timed_out = True
         if final_task is not None and artifacts:
             final_task.artifacts.extend(artifacts)
-        return reply, final_task, events
+        return reply, final_task, events, timed_out
 
     # --- ports ------------------------------------------------------------------
 
     def invoke_call(self, endpoint_url: str, payload: Any) -> InvocationResult:
         try:
-            reply, task, events = asyncio.run(
+            reply, task, events, _timed_out = asyncio.run(
                 self._run(endpoint_url, lambda client: self._send(client, payload))
             )
         except Exception as exc:  # transport, protocol, card resolution
@@ -158,8 +167,15 @@ class A2AConnector:
         self, endpoint_url: str, payload: Any, push: Any | None = None
     ) -> SellerTaskSnapshot:
         try:
-            reply, task, events = asyncio.run(
+            reply, task, events, timed_out = asyncio.run(
                 self._run(endpoint_url, lambda client: self._send(client, payload, push))
+            )
+        except (httpx.TimeoutException, TimeoutError, A2AClientTimeoutError):
+            # Timed out before any event arrived (connection or card fetch).
+            return SellerTaskSnapshot(
+                state="WORKING",
+                timed_out=True,
+                error="a2a timeout: request ended before any seller event",
             )
         except Exception as exc:
             return SellerTaskSnapshot(state="FAILED", error=f"a2a error: {exc}")
@@ -170,6 +186,13 @@ class A2AConnector:
                 a2a_task_id=task.id or None,
                 result=_artifacts_result(task) if state in _TERMINAL_STATES else None,
                 events=tuple(events),
+                timed_out=timed_out,
+            )
+        if timed_out:  # no task event arrived before the timeout
+            return SellerTaskSnapshot(
+                state="WORKING",
+                timed_out=True,
+                error="a2a timeout: no task event from the seller in time",
             )
         if reply is not None:  # defensive: message-only seller
             return SellerTaskSnapshot(
@@ -185,6 +208,15 @@ class A2AConnector:
 
         try:
             task = asyncio.run(self._run(endpoint_url, operation))
+        except (httpx.TimeoutException, TimeoutError, A2AClientTimeoutError):
+            # The seller is slow, not failed: report what we know and let the
+            # caller keep waiting (push may deliver the terminal state).
+            return SellerTaskSnapshot(
+                state="WORKING",
+                a2a_task_id=a2a_task_id,
+                timed_out=True,
+                error="a2a timeout while polling; task presumed still working",
+            )
         except Exception as exc:
             return SellerTaskSnapshot(
                 state="FAILED", a2a_task_id=a2a_task_id, error=f"a2a error: {exc}"

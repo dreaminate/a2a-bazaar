@@ -276,6 +276,12 @@ market  --same mirror core as polling: auto-accept / reject / settle
 - A push arriving before the trade's transaction commits is dropped (the
   terminal push lands after commit); terminal trades answer duplicate pushes
   with `409` — the state machine stays strict on every channel.
+- **Slow sellers do not fail.** When the market's request times out mid-task
+  and a webhook is registered, the trade parks in `working`
+  (`a2a:timeout-parked` in its event trace) and the terminal push completes
+  it — verified with a 2s seller under a 1s timeout, zero polls. Polling is
+  the manual resolution path; without a webhook the old fail+refund
+  semantics apply.
 - Sellers opt into a visible WORKING window with `--task-delay-ms` (the
   compose stack runs text-summarizer at 250ms), which is what the smoke test
   uses to assert delivery with **zero poll calls**.
@@ -286,7 +292,7 @@ market  --same mirror core as polling: auto-accept / reject / settle
 
 | Path | What it is |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (80 tests incl. adversarial gates) |
+| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (86 tests incl. adversarial gates) |
 | `agents/` | Scripted A2A sellers, demo/autonomous/orchestrating buyers, seeder, compose smoke test |
 | `playground/` | React 19 playground: catalog, budgets & agent autopilot, multi-seller orchestration, buyer claim, trade timeline, ledger feed |
 | `deploy/` | `docker compose` one-command stack (+ PostgreSQL override) |

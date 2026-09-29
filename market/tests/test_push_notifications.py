@@ -68,6 +68,9 @@ def make_task_with_token(
 
 
 def task_payload(state: str, result_text: str | None = None) -> dict:
+    """Build a push payload exactly as protobuf-JSON renders it (enum names
+    carry the TASK_STATE_ prefix — the shape real sellers send)."""
+    state = state if state.startswith("TASK_STATE_") else f"TASK_STATE_{state}"
     artifacts = (
         [{"artifactId": "result", "name": "r", "parts": [{"text": result_text}]}]
         if result_text is not None
@@ -197,3 +200,115 @@ def test_artifact_only_push_is_a_no_op(
     )
     assert resp.status_code == 200
     assert resp.json()["status"] in ("submitted", "working")
+
+
+def test_timeout_parks_the_trade_when_push_is_configured(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SSE timeout + push webhook => the trade PARKS in working instead of
+    failing; the terminal push then completes (and auto-accepts) it."""
+    from market.trading.a2a_connector import SellerTaskSnapshot
+
+    listing_id = list_task(client, "slow-seller", 5)
+    grant = client.post(
+        "/budgets",
+        json={"buyer_ref": "park-buyer", "per_trade_limit": 5, "total_limit": 5},
+    ).json()
+    from market.trading import service as svc
+
+    seq = iter(["c" * 32, KNOWN_TOKEN])
+
+    class UuidShim:
+        @staticmethod
+        def uuid4() -> _FakeU:
+            return _FakeU(next(seq))
+
+    monkeypatch.setattr(svc, "uuid", UuidShim)
+
+    client.app.state.invoker.task_start = SellerTaskSnapshot(
+        state="WORKING",
+        a2a_task_id="slow-task-1",
+        timed_out=True,
+        error="a2a timeout: seller still working",
+        events=("task:working",),
+    )
+    trade = client.post(
+        f"/budgets/{grant['id']}/buy",
+        json={
+            "grant_token": grant["grant_token"],
+            "listing_id": listing_id,
+            "input": "slow work",
+        },
+    ).json()
+    assert trade["status"] == "working"  # parked, funds held, no refund
+    assert "timeout-parked" in " ".join(trade["a2a_events"])
+    assert client.get("/accounts/park-buyer").json()["balance"] == 995
+
+    delivered = client.post(
+        f"/a2a/push/{trade['id']}",
+        json=task_payload("COMPLETED", '{"ok": true, "summary": "finally"}'),
+        headers=push_headers(KNOWN_TOKEN),
+    )
+    assert delivered.status_code == 200
+    assert delivered.json()["status"] == "accepted"  # auto-accept under budget
+    assert delivered.json()["error"] is None
+    assert client.get("/ledger/verify").json()["ok"] is True
+
+
+def test_timeout_without_push_fails_and_refunds(app, client: TestClient) -> None:
+    """No push configured (public_url=None) => timeout keeps the old honest
+    semantics: failed trade, refunded hold."""
+    from market.trading import service as svc
+    from market.trading.a2a_connector import SellerTaskSnapshot
+    from market.trading.schemas import TaskCreate
+
+    listing = client.post(
+        "/listings",
+        json=make_payload(
+            make_card(
+                name="slow-nopush", supportedInterfaces=[{"url": "http://sn.test/"}]
+            ),
+            model="per_task",
+            amount=5,
+        ),
+    ).json()
+    session = app.state.session.open()
+    try:
+        app.state.invoker.task_start = SellerTaskSnapshot(
+            state="WORKING", timed_out=True, error="a2a timeout"
+        )
+        trade = svc.create_task(
+            session,
+            TaskCreate(listing_id=listing["id"], buyer_ref="nopush", input="x"),
+            app.state.invoker,
+            seed_baz=1000,
+            public_url=None,
+        )
+        assert trade.status == "failed"
+        session.commit()
+    finally:
+        session.close()
+    assert client.get("/accounts/nopush").json()["balance"] == 1000
+
+
+def test_poll_of_a_timed_out_seller_is_a_no_op(client: TestClient) -> None:
+    from market.trading.a2a_connector import SellerTaskSnapshot
+
+    listing_id = list_task(client, "slow-poll", 5)
+    client.app.state.invoker.task_start = SellerTaskSnapshot(
+        state="SUBMITTED", a2a_task_id="slow-task-2"
+    )
+    trade = client.post(
+        "/trades/tasks", json={"listing_id": listing_id, "buyer_ref": "poll-wait"}
+    ).json()
+    client.app.state.invoker.task_polls = [
+        SellerTaskSnapshot(
+            state="WORKING",
+            a2a_task_id="slow-task-2",
+            timed_out=True,
+            error="a2a timeout while polling",
+        )
+    ]
+    polled = client.post(f"/trades/tasks/{trade['id']}/poll")
+    assert polled.status_code == 200
+    assert polled.json()["status"] == "submitted"  # unchanged: seller is slow

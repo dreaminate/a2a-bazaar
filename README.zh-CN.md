@@ -252,6 +252,10 @@ docker compose -f deploy/docker-compose.yml \
   `404`。
 - 早于交易事务提交的推送会被丢弃（终态推送在提交后到达）；已终局交易对
   重复推送回 `409`——每条通道上状态机都保持严格。
+- **慢卖家不再判死。** 市场请求超时且已注册 webhook 时，交易驻留 `working`
+  （事件轨迹记 `a2a:timeout-parked`），终态推送完成它——已用「2 秒卖家 +
+  1 秒超时」零轮询实测。轮询是手动解套通道；未配 webhook 则保持原有的
+  失败退款语义。
 - 卖家用 `--task-delay-ms` 制造可见的 WORKING 窗口（compose 的
   text-summarizer 为 250ms），smoke 以此断言**零轮询**完成交付。
 - `MARKET_PUBLIC_URL` 指定卖家可达的市场地址（compose 内为
@@ -261,7 +265,7 @@ docker compose -f deploy/docker-compose.yml \
 
 | 路径 | 内容 |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（80 个测试，含对抗门） |
+| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（86 个测试，含对抗门） |
 | `agents/` | 脚本化 A2A 卖方、演示/自主/编排买方、播种器、compose 冒烟测试 |
 | `playground/` | React 19 Playground：目录、预算与 Agent 自动采购、多卖方编排、买方认领、交易时间线、账本流水 |
 | `deploy/` | `docker compose` 一键全栈（+ PostgreSQL 覆盖文件） |

@@ -33,6 +33,10 @@ class SellerTaskSnapshot:
     result: Any = None
     error: str | None = None
     events: tuple[str, ...] = ()
+    # True when the market's request timed out mid-flight: the seller-side
+    # task is (probably) still running — with a push webhook configured the
+    # trade parks in 'working' and waits for the terminal push.
+    timed_out: bool = False
 
 
 class AgentInvoker(Protocol):

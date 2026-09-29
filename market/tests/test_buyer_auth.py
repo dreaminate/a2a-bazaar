@@ -286,3 +286,28 @@ def test_disable_locks_identity_and_delegated_grants(client: TestClient) -> None
     )
     assert revoked.status_code == 200
     assert revoked.json()["status"] == "revoked"
+
+
+def test_claimed_buyer_trades_hidden_from_anonymous(client: TestClient) -> None:
+    listing = list_call(client)
+    token = register(client, "trader")
+
+    trade = client.post(
+        "/trades/calls",
+        json={"listing_id": listing["id"], "buyer_ref": "trader"},
+        headers=auth(token),
+    )
+    assert trade.status_code == 201
+    trade_id = trade.json()["id"]
+
+    # Unclaimed trades stay visible (zero-setup demos).
+    anon = client.post("/trades/calls", json={"listing_id": listing["id"]}).json()
+    feed = client.get("/trades").json()
+    assert any(t["id"] == anon["id"] for t in feed["items"])
+    assert all(t["buyer_ref"] != "trader" for t in feed["items"])
+
+    # Detail: claimed owner needs the token; with it, both feed and detail.
+    assert client.get(f"/trades/{trade_id}").status_code == 401
+    mine = client.get("/trades", headers=auth(token)).json()
+    assert any(t["id"] == trade_id for t in mine["items"])
+    assert client.get(f"/trades/{trade_id}", headers=auth(token)).status_code == 200

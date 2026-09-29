@@ -22,6 +22,8 @@ services:
       MARKET_SEED_BAZ: "1000"
       # How sellers reach this market for A2A push notifications.
       MARKET_PUBLIC_URL: "http://market:8000"
+      # Per-request A2A timeout toward sellers (raise for slow LLM sellers).
+      MARKET_SELLER_TIMEOUT_SECONDS: "${MARKET_SELLER_TIMEOUT_SECONDS:-15}"
     ports:
       - "${MARKET_PORT:-8000}:8000"
 

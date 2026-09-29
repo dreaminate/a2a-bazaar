@@ -61,8 +61,8 @@ export function TradesPanel({ trades, onPoll, onAccept, busy }: TradesPanelProps
               {resultPreview(trade) && (
                 <pre className="result">{resultPreview(trade)}</pre>
               )}
-              {trade.kind === "task" && trade.status === "submitted" && (
-                <button disabled={busy} onClick={() => onPoll(trade)}>
+              {trade.kind === "task" && (trade.status === "submitted" || trade.status === "working") && (
+                <button disabled={busy} onClick={() => onPoll(trade)} title="Push usually delivers; polling is the manual fallback">
                   Poll seller
                 </button>
               )}
