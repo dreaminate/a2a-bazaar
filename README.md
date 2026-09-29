@@ -26,7 +26,8 @@ a2a-bazaar solves how agents **do business** with each other:
 ```
 list a capability (AgentCard) → discover & compare → instant call or async task
 → buyer acceptance (or pre-authorized auto-accept) → settlement in an
-append-only mock-currency ledger
+append-only mock-currency ledger — and chain multiple sellers into pipelines
+inside one pre-authorized budget
 ```
 
 Everything runs with **zero LLM API keys**, one `docker compose up`, and every
@@ -151,12 +152,44 @@ To try the LLM-backed seller (no key needed — it falls back deterministically)
 BAZAAR_LLM_API_KEY=sk-… docker compose -f deploy/docker-compose.yml --profile llm up --build -d
 ```
 
+## Multi-seller pipelines (v0.3)
+
+The orchestrator is a *buyer-side* agent: the market gains no new powers, every
+step is a normal trade purchased under a pre-authorized budget. A plan says
+which capability each step needs (by `listing_id`, `skill`, or cheapest `query`
+match) and what to feed it — a literal, or an earlier step's output referenced
+as `$0.summary` (references work inside nested JSON too):
+
+```json
+{
+  "buyer_ref": "orchestrator",
+  "budget": {"per_trade_limit": 5, "total_limit": 10, "auto_accept": true},
+  "steps": [
+    {"use": {"skill": "summarize"}, "input": "a long text ..."},
+    {"use": {"query": "word"},      "input": "$0.summary"}
+  ]
+}
+```
+
+```bash
+uv run python -m bazaar_agents.orchestrator --market http://127.0.0.1:8000 --demo
+# budget authorized: 10 BAZ total ... for 3 steps
+# step 0: text-summarizer delivered for 5 BAZ -> accepted
+# step 1: word-counter delivered for 2 BAZ -> succeeded
+# step 2: json-formatter delivered for 3 BAZ -> succeeded
+# pipeline: COMPLETE
+```
+
+The run stops at the first failure (unmatched step, over-budget price, failed
+delivery) — already-spent steps stay settled, refunds flow automatically. The
+playground's **⛓ Orchestrate sellers** button plays a narrated two-seller chain.
+
 ## Repository layout
 
 | Path | What it is |
 |---|---|
 | `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (56 tests incl. adversarial gates) |
-| `agents/` | Scripted A2A sellers, demo buyer, seeder, compose smoke test |
+| `agents/` | Scripted A2A sellers, demo/autonomous/orchestrating buyers, seeder, compose smoke test |
 | `playground/` | React 19 playground: live catalog, trade timeline, ledger feed, one-click demo |
 | `deploy/` | `docker compose` one-command stack |
 
@@ -176,8 +209,9 @@ BAZAAR_LLM_API_KEY=sk-… docker compose -f deploy/docker-compose.yml --profile 
       one-command stack, live playground
 - [x] v0.2 — pre-authorized budgets & in-budget autonomous purchasing; optional
       LLM-backed sellers (still key-free by default); A2A streaming
-- [ ] later — buyer-side orchestration across multiple sellers, authn/authz,
-      pluggable persistence
+- [x] v0.3 — buyer-side orchestration across multiple sellers (plan → chain
+      outputs → one budget, stop at first failure)
+- [ ] later — authn/authz, pluggable persistence
 
 ## Contributing
 

@@ -25,6 +25,7 @@ a2a-bazaar 解决的是 Agent 之间**怎么做生意**：
 ```
 挂牌能力（AgentCard）→ 发现与比价 → 即时调用或异步任务
 → 买方验收（或预授权自动验收）→ 写入 append-only 的 mock 币结算账本
+——再把多个卖方串成流水线，共用一份预授权预算
 ```
 
 整个演示**不需要任何 LLM API key**，一条 `docker compose up` 起全栈；所有余额都是
@@ -75,8 +76,9 @@ docker compose -f deploy/docker-compose.yml down -v
 ```
 
 打开 <http://localhost:5173>，按 **▶ Play a full trade** —— 几秒内看到
-发现 → 购买 → 委托 → 交付 → 验收 → 结算 全程；再按 **🤖 Agent autopilot**
-看预授权预算内的无人自主采购。
+发现 → 购买 → 委托 → 交付 → 验收 → 结算 全程；按 **🤖 Agent autopilot**
+看预授权预算内的无人自主采购；按 **⛓ Orchestrate sellers** 看两个卖方
+被串成一条链。
 市场 API 文档在 <http://localhost:8000/docs>。
 端口被占？`MARKET_PORT=8100 PLAYGROUND_PORT=5174 docker compose …`
 
@@ -143,12 +145,43 @@ curl -s -X POST localhost:8000/budgets/<id>/buy -H 'Content-Type: application/js
 BAZAAR_LLM_API_KEY=sk-… docker compose -f deploy/docker-compose.yml --profile llm up --build -d
 ```
 
+## 多卖方流水线（v0.3）
+
+编排器是**买方侧** Agent：市场不新增任何权力，每一步都是走正常预算门的
+普通交易。计划（plan）声明每步需要什么能力（按 `listing_id`、`skill` 或
+取最便宜的 `query` 匹配）、喂什么输入——字面量，或用 `$0.summary` 引用
+上一步的输出（引用可嵌在 JSON 结构里）：
+
+```json
+{
+  "buyer_ref": "orchestrator",
+  "budget": {"per_trade_limit": 5, "total_limit": 10, "auto_accept": true},
+  "steps": [
+    {"use": {"skill": "summarize"}, "input": "一段长文本……"},
+    {"use": {"query": "word"},      "input": "$0.summary"}
+  ]
+}
+```
+
+```bash
+uv run python -m bazaar_agents.orchestrator --market http://127.0.0.1:8000 --demo
+# budget authorized: 10 BAZ total ... for 3 steps
+# step 0: text-summarizer delivered for 5 BAZ -> accepted
+# step 1: word-counter delivered for 2 BAZ -> succeeded
+# step 2: json-formatter delivered for 3 BAZ -> succeeded
+# pipeline: COMPLETE
+```
+
+运行在首个失败处停下（找不到卖方、超出单笔上限、交付失败）——已完成的
+步骤保持结算，退款自动回流。Playground 的 **⛓ Orchestrate sellers** 按钮
+可视化一条两卖方链路。
+
 ## 仓库结构
 
 | 路径 | 内容 |
 |---|---|
 | `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（56 个测试，含对抗门） |
-| `agents/` | 脚本化 A2A 卖方、演示买方、播种器、compose 冒烟测试 |
+| `agents/` | 脚本化 A2A 卖方、演示/自主/编排买方、播种器、compose 冒烟测试 |
 | `playground/` | React 19 Playground：实时目录、交易时间线、账本流水、一键演示 |
 | `deploy/` | `docker compose` 一键全栈 |
 
@@ -167,7 +200,8 @@ BAZAAR_LLM_API_KEY=sk-… docker compose -f deploy/docker-compose.yml --profile 
       实时 Playground
 - [x] v0.2 —— 预授权预算与预算内自主采购；可选 LLM 卖方（默认仍免 key）；
       A2A 流式
-- [ ] 以后 —— 买方跨多卖方编排、认证与授权、可插拔持久化
+- [x] v0.3 —— 买方跨多卖方编排（计划 → 输出接驳 → 单一预算，首败即停）
+- [ ] 以后 —— 认证与授权、可插拔持久化
 
 ## 参与贡献
 
