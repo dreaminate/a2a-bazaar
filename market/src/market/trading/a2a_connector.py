@@ -73,7 +73,14 @@ class A2AConnector:
             )
             client = await factory.create_from_url(endpoint_url)
             try:
-                return await operation(client)
+                # HARD wall over the whole operation: SSE streams send
+                # keep-alive heartbeats that keep resetting httpx's
+                # read-timeout indefinitely, so a slow (but alive) seller
+                # would otherwise hang the call forever. wait_for makes
+                # seller_timeout_seconds mean what it says.
+                return await asyncio.wait_for(
+                    operation(client), timeout=self._timeout
+                )
             finally:
                 await client.close()
 

@@ -67,8 +67,15 @@ async def run(market: str) -> None:
     async with httpx.AsyncClient(timeout=20.0, headers=bearer(token)) as http:
         await wait_healthy(http, market)
 
-        listings = (await http.get(f"{market}/listings", params={"sort": "price_asc"})).json()
-        if listings["total"] < EXPECTED_SELLERS:
+        # The seeder runs as a separate one-shot container; give it time to
+        # finish listing everyone before asserting (CI cold starts are slow).
+        listings: dict = {}
+        for _ in range(60):
+            listings = (await http.get(f"{market}/listings", params={"sort": "price_asc"})).json()
+            if listings.get("total", 0) >= EXPECTED_SELLERS:
+                break
+            await asyncio.sleep(1.0)
+        if listings.get("total", 0) < EXPECTED_SELLERS:
             fail("listings", f"expected >= {EXPECTED_SELLERS} listings, got {listings['total']}")
         per_call = [v for v in listings["items"] if v["pricing"]["model"] == "per_call"]
         per_task = [v for v in listings["items"] if v["pricing"]["model"] == "per_task"]

@@ -66,9 +66,15 @@ class RegistryError(Exception):
 
 
 def _parse_card(card_dict: dict[str, Any]) -> AgentCard:
-    """Parse the submitted card against the A2A v1 protobuf schema."""
+    """Parse the submitted card against the A2A v1 protobuf schema.
+
+    Unknown fields are ignored on purpose: the SDK's own agent-card endpoint
+    negotiates legacy (v0.3) shapes for many HTTP clients and serves extra
+    fields like `preferredTransport` — a card fetched from a real seller and
+    submitted verbatim must still list cleanly.
+    """
     try:
-        return ParseDict(card_dict, AgentCard())
+        return ParseDict(card_dict, AgentCard(), ignore_unknown_fields=True)
     except ParseError as exc:
         raise RegistryError(
             "invalid_agent_card",
@@ -187,6 +193,18 @@ def register_listing(
     card = _parse_card(payload.card)
     urls = _validate_card_gates(card)
     primary_url = urls[0]
+    # A legacy (v0.3-shaped) card's TOP-LEVEL url is what A2A clients may
+    # dial; if it disagrees with the interface URL the market can reach, the
+    # listing would register fine but fail every call. Fail fast instead.
+    legacy_url = payload.card.get("url")
+    if isinstance(legacy_url, str) and legacy_url.strip() and legacy_url.strip() != primary_url:
+        raise RegistryError(
+            "card_url_mismatch",
+            f"card declares top-level url '{legacy_url}' but interface url "
+            f"'{primary_url}'; A2A clients may dial the former — start the "
+            "agent with --public-url set to the address the MARKET can reach",
+            422,
+        )
 
     duplicate = session.scalar(
         select(Listing).where(

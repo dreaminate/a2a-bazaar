@@ -48,12 +48,13 @@ def test_non_http_endpoint_url_rejected(client: TestClient) -> None:
     assert error_code(resp) == "missing_endpoint"
 
 
-def test_unknown_card_field_rejected(client: TestClient) -> None:
+def test_unknown_card_field_is_ignored(client: TestClient) -> None:
+    """Schema-extras are tolerated (real SDK-served cards carry legacy
+    fields); the REQUIRED fields stay strictly enforced (see the other gates)."""
     card = make_card()
     card["totallyBogusField"] = 1
     resp = client.post("/listings", json=make_payload(card))
-    assert resp.status_code == 422
-    assert error_code(resp) == "invalid_agent_card"
+    assert resp.status_code == 201
 
 
 def test_endpoint_unreachable_rejected(client: TestClient, fake_prober) -> None:
@@ -136,3 +137,30 @@ def test_unknown_listing_not_found(client: TestClient) -> None:
         resp = getattr(client, method)(path)
         assert resp.status_code == 404
         assert error_code(resp) == "listing_not_found"
+
+
+def test_card_with_legacy_unknown_fields_still_lists(client: TestClient) -> None:
+    """Real sellers' /.well-known/agent-card.json (SDK-negotiated legacy
+    shape) carries extra fields like preferredTransport; submitting such a
+    card verbatim must work."""
+    payload = make_payload()
+    payload["card"]["preferredTransport"] = "JSONRPC"
+    payload["card"]["protocolVersion"] = "0.3.0"
+    payload["card"]["defaultInputModes"] = ["text"]
+    resp = client.post("/listings", json=payload)
+    assert resp.status_code == 201, resp.text
+
+
+def test_legacy_top_level_url_mismatch_rejected(client: TestClient) -> None:
+    """A v0.3-shaped card whose top-level url disagrees with its interface
+    url registers-but-never-works; admission fails fast instead."""
+    payload = make_payload()
+    payload["card"]["preferredTransport"] = "JSONRPC"  # legacy shape is fine
+    payload["card"]["url"] = "http://127.0.0.1:9999/"
+    resp = client.post("/listings", json=payload)
+    assert resp.status_code == 422
+    assert error_code(resp) == "card_url_mismatch"
+
+    payload["card"]["url"] = "http://seller-1.test/"  # matches the interface
+    resp = client.post("/listings", json=payload)
+    assert resp.status_code == 201
