@@ -1,5 +1,9 @@
 # a2a-bazaar one-command stack.
 #   Up:      docker compose -f deploy/docker-compose.yml up --build -d
+#   LLM:     docker compose -f deploy/docker-compose.yml --profile llm up --build -d
+#            (adds the llm-writer seller; with BAZAAR_LLM_API_KEY set in the
+#             environment it calls a real LLM, otherwise it falls back to a
+#             deterministic composer — still zero keys by default)
 #   Smoke:   docker compose -f deploy/docker-compose.yml --profile smoke up --exit-code-from smoke
 #   Down:    docker compose -f deploy/docker-compose.yml down -v
 # Ports are overridable: MARKET_PORT=8100 PLAYGROUND_PORT=5174 docker compose ...
@@ -35,6 +39,15 @@ services:
     <<: *agents-build
     command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "text-summarizer", "--port", "9005", "--public-url", "http://seller-text-summarizer:9005/"]
 
+  seller-llm-writer:
+    <<: *agents-build
+    profiles: ["llm"]
+    environment:
+      BAZAAR_LLM_API_KEY: "${BAZAAR_LLM_API_KEY:-}"
+      BAZAAR_LLM_BASE_URL: "${BAZAAR_LLM_BASE_URL:-https://api.openai.com/v1}"
+      BAZAAR_LLM_MODEL: "${BAZAAR_LLM_MODEL:-gpt-4o-mini}"
+    command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "llm-writer", "--port", "9006", "--public-url", "http://seller-llm-writer:9006/"]
+
   seeder:
     <<: *agents-build
     command: ["uv", "run", "python", "-m", "bazaar_agents.seed", "--market", "http://market:8000", "--seller", "word-counter=http://seller-word-counter:9001/", "--seller", "json-formatter=http://seller-json-formatter:9002/", "--seller", "regex-tester=http://seller-regex-tester:9003/", "--seller", "csv-analyzer=http://seller-csv-analyzer:9004/", "--seller", "text-summarizer=http://seller-text-summarizer:9005/"]
@@ -45,6 +58,15 @@ services:
       - seller-regex-tester
       - seller-csv-analyzer
       - seller-text-summarizer
+    restart: "no"
+
+  seeder-llm:
+    <<: *agents-build
+    profiles: ["llm"]
+    command: ["uv", "run", "python", "-m", "bazaar_agents.seed", "--market", "http://market:8000", "--seller", "llm-writer=http://seller-llm-writer:9006/"]
+    depends_on:
+      - market
+      - seller-llm-writer
     restart: "no"
 
   playground:

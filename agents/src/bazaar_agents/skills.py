@@ -14,6 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from bazaar_agents.llm import write_tale
+
 
 @dataclass(frozen=True)
 class SellerSpec:
@@ -187,6 +189,21 @@ SELLERS: tuple[SellerSpec, ...] = (
         pricing_model="per_task",
         price_baz=5,
         fn=summarize,
+    ),
+    SellerSpec(
+        key="llm-writer",
+        name="llm-writer",
+        description=(
+            "LLM-backed micro-story writer; without an API key it falls back to "
+            "a deterministic composer (the stack stays key-free by default)"
+        ),
+        skill_id="write-tale",
+        skill_name="Write a micro tale",
+        skill_description="Three-line story about the prompt, via LLM or fallback",
+        tags=("llm", "creative"),
+        pricing_model="per_task",
+        price_baz=8,
+        fn=write_tale,
     ),
 )
 
