@@ -46,10 +46,14 @@ def test_register_returns_full_view(client: TestClient) -> None:
     assert view["skills"][0]["id"] == "translator-skill"
     assert view["status"] == "active"
     assert view["online"] is True
-    # Detail round-trips the same view.
+    # The seller token is issued once at registration and authorizes
+    # seller-side write operations (delist, heartbeat).
+    assert view["seller_token"].startswith("baz_seller_")
+    # Detail round-trips the same view — minus the one-time seller token,
+    # which must never appear outside the registration response.
     detail = client.get(f"/listings/{view['id']}")
     assert detail.status_code == 200
-    assert detail.json() == view
+    assert detail.json() == {k: v for k, v in view.items() if k != "seller_token"}
 
 
 def test_search_compare_and_sort(client: TestClient) -> None:
@@ -93,8 +97,13 @@ def test_heartbeat_refresh_and_staleness(app, client: TestClient) -> None:
     assert stale["total"] == 0
     assert client.get(f"/listings/{view['id']}").json()["online"] is False
 
-    # Heartbeat brings it back online.
-    hb = client.post(f"/listings/{view['id']}/heartbeat")
+    # Heartbeat brings it back online (seller token required).
+    bare = client.post(f"/listings/{view['id']}/heartbeat")
+    assert bare.status_code == 403
+    hb = client.post(
+        f"/listings/{view['id']}/heartbeat",
+        headers={"Authorization": f"Bearer {view['seller_token']}"},
+    )
     assert hb.status_code == 200
     assert hb.json()["online"] is True
     assert client.get("/listings", params={"online": "true"}).json()["total"] == 1

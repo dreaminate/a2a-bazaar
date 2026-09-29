@@ -6,6 +6,8 @@ a known-bad submission must be rejected with a stable machine-readable code.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import uuid
 from datetime import datetime
@@ -29,6 +31,28 @@ from market.timeutil import as_utc, utcnow
 
 LISTING_ACTIVE = "active"
 LISTING_DELISTED = "delisted"
+
+
+def _hash_token(token: str) -> str:
+    # Unsalted SHA-256 is fine here: seller tokens are high-entropy uuids
+    # issued by the market, not user-chosen passwords.
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def issue_seller_token(row: Listing) -> str:
+    """Mint a fresh seller token for a listing and store only its digest."""
+    token = f"baz_seller_{uuid.uuid4().hex}"
+    row.seller_token_hash = _hash_token(token)
+    return token
+
+
+def verify_seller_token(row: Listing, authorization: str | None) -> bool:
+    if not row.seller_token_hash:
+        return False
+    scheme, _, value = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not value.strip():
+        return False
+    return hmac.compare_digest(_hash_token(value.strip()), row.seller_token_hash)
 
 
 class RegistryError(Exception):
@@ -152,8 +176,12 @@ def register_listing(
     prober: EndpointProber,
     *,
     now: datetime | None = None,
-) -> ListingView:
-    """Register a new listing, enforcing every admission gate in order."""
+) -> tuple[ListingView, str]:
+    """Register a new listing, enforcing every admission gate in order.
+
+    Returns (view, seller_token); the token is shown once and authorizes the
+    seller-side write operations (delist, heartbeat) for this listing.
+    """
     now = now or utcnow()
 
     card = _parse_card(payload.card)
@@ -197,7 +225,13 @@ def register_listing(
     )
     session.add(row)
     session.flush()
-    return _listing_view(row, online=True)
+    token = issue_seller_token(row)
+    return _listing_view(row, online=True), token
+
+
+def get_listing_row(session: Session, listing_id: str) -> Listing:
+    """Row access for route-level seller authentication."""
+    return _get_listing(session, listing_id)
 
 
 def _is_online(row: Listing, now: datetime, ttl_seconds: float) -> bool:

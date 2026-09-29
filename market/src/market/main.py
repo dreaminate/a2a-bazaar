@@ -58,7 +58,9 @@ def create_app(
     app.state.settings = settings
     app.state.session = SessionFactory(make_session_factory(engine))
     app.state.prober = prober or HttpxEndpointProber(settings.probe_timeout_seconds)
-    app.state.invoker = invoker or A2AConnector(timeout_seconds=15.0)
+    app.state.invoker = invoker or A2AConnector(
+        timeout_seconds=settings.seller_timeout_seconds
+    )
 
     @app.get("/")
     def root() -> dict[str, str]:

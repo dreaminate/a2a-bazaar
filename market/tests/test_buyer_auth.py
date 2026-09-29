@@ -103,8 +103,17 @@ def test_claimed_buyer_needs_token_for_every_money_operation(
     )
     assert task.status_code == 201
     trade_id = task.json()["id"]
-    for event in ({"type": "started"}, {"type": "completed", "result": "done"}):
-        client.post(f"/trades/tasks/{trade_id}/events", json=event)
+    # Polling is a buyer operation now: claimed buyers must present the token.
+    bare_poll = client.post(f"/trades/tasks/{trade_id}/poll")
+    assert bare_poll.status_code == 401
+    from market.trading.a2a_connector import SellerTaskSnapshot
+
+    client.app.state.invoker.task_polls = [
+        SellerTaskSnapshot(state="COMPLETED", a2a_task_id="fake-task-1", result="done")
+    ]
+    polled = client.post(f"/trades/tasks/{trade_id}/poll", headers=auth(token))
+    assert polled.status_code == 200
+    assert polled.json()["status"] == "completed"
     # A blank buyer_ref in the body does not bypass the credential check.
     assert client.post(f"/trades/tasks/{trade_id}/accept", json={}).status_code == 401
     accepted = client.post(

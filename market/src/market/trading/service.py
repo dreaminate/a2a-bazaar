@@ -28,7 +28,6 @@ from market.trading.schemas import (
     CallCreate,
     RejectRequest,
     TaskCreate,
-    TaskEvent,
     TradeView,
 )
 
@@ -93,6 +92,36 @@ def _ensure_buyer_funded(
             f"buyer '{buyer_ref}' has {balance} BAZ available, trade costs {price} BAZ",
             422,
         )
+
+
+def budget_committed_baz(session: Session, budget_id: str) -> int:
+    """Sum of prices of the budget's non-refunded trades (holds still occupied).
+
+    Lives here (not in `budgets.py`) so the trade-creation paths can re-check
+    capacity AFTER inserting their hold — the authoritative close for the
+    concurrent-purchase race.
+    """
+    trades = session.query(Trade).filter(Trade.budget_id == budget_id).all()
+    return sum(
+        t.price_amount for t in trades if t.status not in ("failed", "rejected")
+    )
+
+
+def _reject_overspent_budget(
+    session: Session, trade: Trade, budget: Budget, *, now: datetime
+) -> TradeView:
+    """Compensating action when a concurrent purchase overshot total_limit.
+
+    The pre-check in `budgets.buy_within_budget` is advisory; this post-hold
+    re-check is authoritative. The hold is refunded, so the buyer is whole and
+    the budget's capacity is restored."""
+    trade.status = "failed"
+    trade.error = (
+        "budget capacity exceeded at commit time "
+        "(a concurrent purchase raced the pre-check)"
+    )
+    _refund(session, trade, memo="budget capacity overshot", now=now)
+    return _trade_view(trade)
 
 
 def _new_trade(
@@ -169,6 +198,8 @@ def create_call(
         now=now,
         budget=budget,
     )
+    if budget is not None and budget_committed_baz(session, budget.id) > budget.total_limit:
+        return _reject_overspent_budget(session, trade, budget, now=now)
 
     result = invoker.invoke_call(listing.endpoint_url, payload.input)
     trade.updated_at = now
@@ -215,6 +246,8 @@ def create_task(
         now=now,
         budget=budget,
     )
+    if budget is not None and budget_committed_baz(session, budget.id) > budget.total_limit:
+        return _reject_overspent_budget(session, trade, budget, now=now)
 
     snapshot = connector.start_task(listing.endpoint_url, payload.input)
     trade.updated_at = now
@@ -302,42 +335,42 @@ def _transition(trade: Trade, new_status: str) -> None:
     trade.status = new_status
 
 
-def apply_task_event(
-    session: Session,
-    trade_id: str,
-    event: TaskEvent,
-    *,
-    now: datetime | None = None,
-) -> TradeView:
-    """Seller-side push: started (-> working) or completed (with result)."""
-    now = now or utcnow()
-    trade = _get_trade(session, trade_id)
-    if trade.kind != "task":
-        raise TradingError("not_a_task", f"trade '{trade_id}' is a {trade.kind}", 409)
-    if event.type == "started":
-        _transition(trade, "working")
-    elif event.type == "completed":
-        # Strict machine: completed is only legal from working (no jumps).
-        _transition(trade, "completed")
-        trade.result_json = json.dumps(event.result, ensure_ascii=False, default=str)
-        _maybe_auto_accept(session, trade, now=now)
-    trade.updated_at = now
-    return _trade_view(trade)
-
-
 def _maybe_auto_accept(session: Session, trade: Trade, *, now: datetime) -> None:
-    """Pre-authorized acceptance: settle completed tasks under an auto-accept budget.
+    """Pre-authorized termination for completed tasks under an auto-accept budget.
 
-    Runs at the exact state-machine point where a human buyer would accept,
-    through the same `accept_task` path — so settlement discipline and the
-    ledger's one-settle-per-trade gates apply unchanged. Budgets created while
-    active keep auto-accepting their in-flight trades even after revocation
+    Runs at the exact state-machine point where a human buyer would act, through
+    the same accept/reject paths — settlement discipline and the ledger's
+    one-terminal-entry-per-trade gates apply unchanged. Budgets created while
+    active keep auto-terminating their in-flight trades even after revocation
     (revocation stops NEW purchases only).
+
+    Quality gate: a deliverable shaped like a FAILED result — the bazaar
+    convention is `{"ok": false, "error": ...}` — is auto-REJECTED (refund)
+    instead of paid for. Sellers that legitimately report negative findings
+    (e.g. a validator answering "your JSON is invalid") should shape those as
+    successful results, not errored ones.
     """
     if trade.kind != "task" or trade.budget_id is None or trade.status != "completed":
         return
     budget = session.get(Budget, trade.budget_id)
     if budget is None or not budget.auto_accept:
+        return
+    result = None
+    if trade.result_json:
+        try:
+            result = json.loads(trade.result_json)
+        except ValueError:
+            result = None
+    if isinstance(result, dict) and result.get("ok") is False and "error" in result:
+        reject_task(
+            session,
+            trade.id,
+            RejectRequest(
+                buyer_ref=trade.buyer_ref,
+                reason=f"auto-rejected under budget {budget.id}: errored deliverable",
+            ),
+            now=now,
+        )
         return
     accept_task(
         session,
@@ -494,7 +527,6 @@ def _trade_view(trade: Trade) -> TradeView:
 __all__ = [
     "TradingError",
     "accept_task",
-    "apply_task_event",
     "create_call",
     "create_task",
     "get_trade",

@@ -17,11 +17,12 @@ import hmac
 import uuid
 from datetime import datetime
 
+from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 
 from market.timeutil import utcnow
 from market.trading.invoker import AgentInvoker, TaskConnector
-from market.trading.models import Budget, Trade
+from market.trading.models import Budget
 from market.trading.schemas import (
     BudgetBuyRequest,
     BudgetCreate,
@@ -33,6 +34,7 @@ from market.trading.schemas import (
 from market.trading.service import (
     TradingError,
     _get_active_listing,
+    budget_committed_baz,
     create_call,
     create_task,
 )
@@ -50,10 +52,7 @@ def _get_budget(session: Session, budget_id: str) -> Budget:
 
 def committed_baz(session: Session, budget_id: str) -> int:
     """Sum of prices of the budget's non-refunded trades (holds still occupied)."""
-    trades = session.query(Trade).filter(Trade.budget_id == budget_id).all()
-    return sum(
-        t.price_amount for t in trades if t.status not in _CAPACITY_RELEASED_STATUSES
-    )
+    return budget_committed_baz(session, budget_id)
 
 
 def _budget_view(session: Session, budget: Budget) -> BudgetView:
@@ -184,6 +183,14 @@ def buy_within_budget(
             409,
         )
     listing_id = budget.listing_id or payload.listing_id
+
+    # Serialize concurrent purchases on this budget: a no-op UPDATE takes the
+    # row lock in PostgreSQL (held to commit); SQLite serializes writers
+    # anyway. The authoritative over-spend guard is the post-hold re-check in
+    # `trading.service` — this lock just narrows the race window.
+    session.execute(
+        sa_update(Budget).where(Budget.id == budget.id).values(updated_at=now)
+    )
 
     listing = _get_active_listing(session, listing_id)
     if listing.price_amount > budget.per_trade_limit:

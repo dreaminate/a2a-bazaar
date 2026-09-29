@@ -84,9 +84,19 @@ def test_non_baz_currency_rejected(client: TestClient) -> None:
 
 
 def test_delisted_listing_invisible_everywhere(client: TestClient) -> None:
-    listing_id = client.post("/listings", json=make_payload()).json()["id"]
+    listing = client.post("/listings", json=make_payload()).json()
+    listing_id = listing["id"]
+    seller = {"Authorization": f"Bearer {listing['seller_token']}"}
 
-    resp = client.post(f"/listings/{listing_id}/delist")
+    # Seller-side writes require the token; strangers are refused.
+    assert client.post(f"/listings/{listing_id}/delist").status_code == 403
+    forged = client.post(
+        f"/listings/{listing_id}/delist", headers={"Authorization": "Bearer baz_seller_forged"}
+    )
+    assert forged.status_code == 403
+    assert error_code(forged) == "seller_auth_rejected"
+
+    resp = client.post(f"/listings/{listing_id}/delist", headers=seller)
     assert resp.status_code == 200
     assert resp.json()["status"] == "delisted"
 
@@ -98,15 +108,19 @@ def test_delisted_listing_invisible_everywhere(client: TestClient) -> None:
     assert error_code(detail) == "listing_delisted"
 
     # Second delist is a conflict, heartbeat is refused.
-    assert client.post(f"/listings/{listing_id}/delist").status_code == 409
-    hb = client.post(f"/listings/{listing_id}/heartbeat")
+    assert client.post(f"/listings/{listing_id}/delist", headers=seller).status_code == 409
+    hb = client.post(f"/listings/{listing_id}/heartbeat", headers=seller)
     assert hb.status_code == 409
     assert error_code(hb) == "listing_delisted"
 
 
 def test_delisted_endpoint_may_relist(client: TestClient) -> None:
     first = client.post("/listings", json=make_payload()).json()
-    client.post(f"/listings/{first['id']}/delist")
+    delist = client.post(
+        f"/listings/{first['id']}/delist",
+        headers={"Authorization": f"Bearer {first['seller_token']}"},
+    )
+    assert delist.status_code == 200
     second = client.post("/listings", json=make_payload())
     assert second.status_code == 201
     assert second.json()["id"] != first["id"]

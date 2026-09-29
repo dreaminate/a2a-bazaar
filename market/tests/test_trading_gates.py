@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from market.trading import service as trading_service
+from market.trading.a2a_connector import SellerTaskSnapshot
 from tests.conftest import make_card, make_payload
 
 
@@ -26,14 +27,19 @@ def error_code(resp) -> str:
 
 
 def seed_task_in_status(
-    client: TestClient, status: str, *, pricing: dict | None = None, events: list[dict]
+    client: TestClient, status: str, *, pricing: dict | None = None, deliver_result=None
 ) -> str:
     listing = client.post("/listings", json=pricing or per_task()).json()
     trade = client.post("/trades/tasks", json={"listing_id": listing["id"], "input": "do it"})
     assert trade.status_code == 201
     trade_id = trade.json()["id"]
-    for event in events:
-        resp = client.post(f"/trades/tasks/{trade_id}/events", json=event)
+    if status == "completed":
+        client.app.state.invoker.task_polls = [
+            SellerTaskSnapshot(
+                state="COMPLETED", a2a_task_id="fake-task-1", result=deliver_result
+            )
+        ]
+        resp = client.post(f"/trades/tasks/{trade_id}/poll")
         assert resp.status_code == 200, resp.text
     assert client.get(f"/trades/{trade_id}").json()["status"] == status
     return trade_id
@@ -42,7 +48,7 @@ def seed_task_in_status(
 def test_settle_before_acceptance_blocked(app, client: TestClient) -> None:
     """Plant: call the internal settle path on a task that is only submitted.
     The service guard must refuse (settle requires buyer acceptance)."""
-    trade_id = seed_task_in_status(client, "submitted", events=[])
+    trade_id = seed_task_in_status(client, "submitted")
     session = app.state.session.open()
     try:
         from market.trading.models import Trade
@@ -63,9 +69,7 @@ def test_settle_before_acceptance_blocked(app, client: TestClient) -> None:
 
 
 def test_accept_twice_rejected(client: TestClient) -> None:
-    trade_id = seed_task_in_status(
-        client, "completed", events=[{"type": "started"}, {"type": "completed", "result": {"n": 1}}]
-    )
+    trade_id = seed_task_in_status(client, "completed", deliver_result={"n": 1})
     first = client.post(f"/trades/tasks/{trade_id}/accept", json={"note": "looks good"})
     assert first.status_code == 200
     second = client.post(f"/trades/tasks/{trade_id}/accept", json={})
@@ -74,35 +78,56 @@ def test_accept_twice_rejected(client: TestClient) -> None:
     assert client.get("/ledger/verify").json()["ok"] is True
 
 
-def test_illegal_task_transitions_rejected(client: TestClient) -> None:
-    # submitted -> completed is an illegal jump (must pass working first).
-    listing = client.post("/listings", json=per_task()).json()
-    trade_id = client.post(
-        "/trades/tasks", json={"listing_id": listing["id"], "input": "x"}
-    ).json()["id"]
-    resp = client.post(f"/trades/tasks/{trade_id}/events", json={"type": "completed"})
-    assert resp.status_code == 409
-    assert error_code(resp) == "invalid_transition"
+def test_strict_transition_table_enforced(app, client: TestClient) -> None:
+    """The state machine itself: no illegal jump is ever accepted, whatever
+    the driver (poll no longer exposes a way to inject them, so we test the
+    machine directly on Trade objects)."""
+    from market.trading.models import TASK_TRANSITIONS
+    from market.trading.models import Trade as TradeModel
 
-    # working -> working is illegal.
-    client.post(f"/trades/tasks/{trade_id}/events", json={"type": "started"})
-    resp = client.post(f"/trades/tasks/{trade_id}/events", json={"type": "started"})
-    assert resp.status_code == 409
+    illegal = [("submitted", "completed"), ("working", "working"), ("working", "accepted"),
+               ("completed", "working"), ("accepted", "working"), ("rejected", "completed")]
+    for current, target in illegal:
+        assert target not in TASK_TRANSITIONS.get(current, set()), (current, target)
 
-    # accepted is terminal: further events refused.
-    client.post(f"/trades/tasks/{trade_id}/events", json={"type": "completed", "result": 1})
-    client.post(f"/trades/tasks/{trade_id}/accept", json={})
-    resp = client.post(f"/trades/tasks/{trade_id}/events", json={"type": "started"})
-    assert resp.status_code == 409
+    session = app.state.session.open()
+    try:
+        for current, target in illegal:
+            trade = TradeModel(
+                id=f"t-{current}-{target}".replace(">", ""),
+                kind="task",
+                status=current,
+                listing_id="x" * 32,
+                buyer_ref="gates",
+                pricing_model="per_task",
+                price_amount=1,
+                currency="BAZ",
+            )
+            try:
+                trading_service._transition(trade, target)
+                raise AssertionError(f"{current} -> {target} must be rejected")
+            except trading_service.TradingError as exc:
+                assert exc.code == "invalid_transition"
+        session.rollback()
+    finally:
+        session.close()
 
 
-def test_task_events_rejected_on_call_trades(client: TestClient) -> None:
+def test_poll_rejected_on_call_trades(client: TestClient) -> None:
     listing = client.post("/listings", json=per_call()).json()
     trade = client.post("/trades/calls", json={"listing_id": listing["id"], "input": "x"})
     assert trade.status_code == 201
-    resp = client.post(f"/trades/tasks/{trade.json()['id']}/events", json={"type": "started"})
+    resp = client.post(f"/trades/tasks/{trade.json()['id']}/poll")
     assert resp.status_code == 409
     assert error_code(resp) == "not_a_task"
+
+
+def test_poll_after_acceptance_is_terminal(client: TestClient) -> None:
+    trade_id = seed_task_in_status(client, "completed", deliver_result={"n": 1})
+    client.post(f"/trades/tasks/{trade_id}/accept", json={})
+    resp = client.post(f"/trades/tasks/{trade_id}/poll")
+    assert resp.status_code == 409
+    assert error_code(resp) == "invalid_transition"
 
 
 def test_insufficient_funds_rejected(client: TestClient) -> None:
@@ -121,9 +146,7 @@ def test_insufficient_funds_rejected(client: TestClient) -> None:
 
 
 def test_wrong_buyer_cannot_accept(client: TestClient) -> None:
-    trade_id = seed_task_in_status(
-        client, "completed", events=[{"type": "started"}, {"type": "completed", "result": "ok"}]
-    )
+    trade_id = seed_task_in_status(client, "completed", deliver_result="ok")
     resp = client.post(f"/trades/tasks/{trade_id}/accept", json={"buyer_ref": "attacker"})
     assert resp.status_code == 403
     assert error_code(resp) == "wrong_buyer"
@@ -143,7 +166,11 @@ def test_pricing_model_mismatch_rejected(client: TestClient) -> None:
 
 def test_trade_on_delisted_listing_rejected(client: TestClient) -> None:
     listing = client.post("/listings", json=per_call()).json()
-    client.post(f"/listings/{listing['id']}/delist")
+    delist = client.post(
+        f"/listings/{listing['id']}/delist",
+        headers={"Authorization": f"Bearer {listing['seller_token']}"},
+    )
+    assert delist.status_code == 200
     resp = client.post("/trades/calls", json={"listing_id": listing["id"], "input": "x"})
     assert resp.status_code == 410
     assert error_code(resp) == "listing_delisted"

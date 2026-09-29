@@ -37,7 +37,6 @@ from market.trading.schemas import (
     LedgerListResponse,
     RejectRequest,
     TaskCreate,
-    TaskEvent,
     TradeListResponse,
     TradeView,
     VerifyResponse,
@@ -166,17 +165,14 @@ def create_task(
 @router.post("/trades/tasks/{trade_id}/poll", response_model=TradeView)
 def poll_task(
     trade_id: str,
+    request: Request,
     session: Session = Depends(get_session),
     connector: TaskConnector = Depends(get_connector),
 ) -> TradeView:
+    # Polling can drive auto-acceptance (a money move), so it belongs to the
+    # buyer: claimed buyers must present their API token.
+    guard_buyer(request, session, service.get_trade(session, trade_id).buyer_ref)
     return service.poll_task(session, trade_id, connector)
-
-
-@router.post("/trades/tasks/{trade_id}/events", response_model=TradeView)
-def task_event(
-    trade_id: str, payload: TaskEvent, session: Session = Depends(get_session)
-) -> TradeView:
-    return service.apply_task_event(session, trade_id, payload)
 
 
 @router.post("/trades/tasks/{trade_id}/accept", response_model=TradeView)

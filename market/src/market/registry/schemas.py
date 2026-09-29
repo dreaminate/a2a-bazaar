@@ -60,6 +60,14 @@ class ListingView(BaseModel):
     last_seen_at: datetime
 
 
+class ListingGrantView(ListingView):
+    """Registration response: the seller token appears here and nowhere else."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    seller_token: str
+
+
 class ListingListResponse(BaseModel):
     items: list[ListingView]
     total: int

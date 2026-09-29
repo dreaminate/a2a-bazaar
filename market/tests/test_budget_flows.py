@@ -239,3 +239,114 @@ def test_budget_listing_view_lists_budgets(client: TestClient) -> None:
     feed = client.get("/budgets").json()
     assert feed["total"] == 2
     assert {b["buyer_ref"] for b in feed["items"]} == {BUYER, "other-buyer"}
+
+
+def test_errored_deliverable_is_auto_rejected_not_paid(client: TestClient) -> None:
+    """The bazaar convention: {"ok": false, "error": ...} means FAILED work.
+    A pre-authorized auto-accept must not pay for it — the market auto-rejects
+    and refunds instead."""
+    listing = list_task(client, amount=6)
+    budget = make_budget(
+        client, listing_id=listing["id"], per_trade=6, total=6, auto_accept=True
+    )
+    trade = buy(client, budget["id"], budget["grant_token"])
+    trade_id = trade.json()["id"]
+
+    from market.trading.a2a_connector import SellerTaskSnapshot
+
+    client.app.state.invoker.task_polls = [
+        SellerTaskSnapshot(
+            state="COMPLETED",
+            a2a_task_id="fake-task-1",
+            result={"ok": False, "error": "llm call failed: boom"},
+        )
+    ]
+    polled = client.post(f"/trades/tasks/{trade_id}/poll")
+    assert polled.status_code == 200
+    body = polled.json()
+    assert body["status"] == "rejected"
+    assert "auto-rejected" in body["reject_reason"]
+    # Refunded: buyer whole again, budget capacity restored.
+    assert client.get(f"/accounts/{BUYER}").json()["balance"] == 1000
+    detail = client.get(f"/budgets/{budget['id']}").json()
+    assert detail["spent_baz"] == 0 and detail["remaining_baz"] == 6
+    assert client.get("/ledger/verify").json()["ok"] is True
+
+
+def test_negative_finding_still_pays_under_auto_accept(client: TestClient) -> None:
+    """A legitimate negative answer (validator says 'invalid JSON') is shaped
+    without the error convention and IS a payable deliverable."""
+    listing = list_task(client, amount=4)
+    budget = make_budget(
+        client, listing_id=listing["id"], per_trade=4, total=4, auto_accept=True
+    )
+    trade = buy(client, budget["id"], budget["grant_token"])
+    trade_id = trade.json()["id"]
+
+    from market.trading.a2a_connector import SellerTaskSnapshot
+
+    client.app.state.invoker.task_polls = [
+        SellerTaskSnapshot(
+            state="COMPLETED",
+            a2a_task_id="fake-task-1",
+            result={"ok": False, "verdict": "invalid_json", "detail": "line 1"},
+        )
+    ]
+    polled = client.post(f"/trades/tasks/{trade_id}/poll")
+    assert polled.json()["status"] == "accepted"  # no "error" key -> not failed work
+    assert client.get("/ledger/verify").json()["ok"] is True
+
+
+def test_concurrent_overspend_is_caught_after_the_hold(app, client: TestClient) -> None:
+    """Race close: two purchases pass the advisory pre-check; the one whose
+    hold tips committed BAZ over total_limit is failed and refunded at commit
+    time. We simulate the race by calling the trade-creation service directly
+    (no pre-check) with the same budget."""
+    from market.trading import budgets as budget_service
+    from market.trading import service as trading_service
+    from market.trading.schemas import BudgetCreate, CallCreate
+
+    listing = list_call(client, amount=5)
+    session = app.state.session.open()
+    try:
+        view, _token = budget_service.create_budget(
+            session,
+            BudgetCreate(
+                buyer_ref="racer", listing_id=listing["id"],
+                per_trade_limit=5, total_limit=5,
+            ),
+        )
+        from market.trading.models import Budget as BudgetModel
+
+        budget = session.get(BudgetModel, view.id)
+
+        first = trading_service.create_call(
+            session,
+            CallCreate(listing_id=listing["id"], buyer_ref="racer", input="a"),
+            app.state.invoker,
+            seed_baz=1000,
+            budget=budget,
+        )
+        assert first.status == "succeeded"  # exactly fills the budget
+
+        # The racing second purchase: pre-check would refuse it; the service
+        # path (what a racing request executes after its own pre-check passed)
+        # must catch it AFTER the hold and refund.
+        second = trading_service.create_call(
+            session,
+            CallCreate(listing_id=listing["id"], buyer_ref="racer", input="b"),
+            app.state.invoker,
+            seed_baz=1000,
+            budget=budget,
+        )
+        assert second.status == "failed"
+        assert "commit time" in second.error
+        # Money story: one settle (5), one hold+refund pair that nets to zero.
+        session.commit()
+    finally:
+        session.close()
+
+    assert client.get("/accounts/racer").json()["balance"] == 995
+    detail = client.get(f"/budgets/{view.id}").json()
+    assert detail["spent_baz"] == 5 and detail["remaining_baz"] == 0
+    assert client.get("/ledger/verify").json()["ok"] is True

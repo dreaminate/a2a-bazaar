@@ -34,7 +34,7 @@ from bazaar_agents.planner import (
     resolve_listing,
 )
 
-POLL_ROUNDS = 40
+POLL_ROUNDS = 120  # x POLL_INTERVAL = 60s: slow sellers (e.g. LLM-backed)
 POLL_INTERVAL = 0.5
 
 
@@ -45,8 +45,12 @@ def _fail(step: str, detail: str) -> SystemExit:
 async def _drive_trade(
     http: httpx.AsyncClient, market: str, trade: dict
 ) -> dict:
-    """Advance a purchased trade to a terminal state (poll tasks, then accept
-    when the budget did not auto-accept)."""
+    """Advance a purchased trade toward a terminal state, fail-soft.
+
+    Polling or acceptance hiccups never abort the whole run: the trade is
+    returned in its last known state and the step loop reports it as a
+    stopped pipeline (money-wise the market's own gates keep things honest).
+    """
     if trade["kind"] == "call":
         return trade
     status = trade["status"]
@@ -54,21 +58,28 @@ async def _drive_trade(
         if status in ("accepted", "rejected", "failed", "completed"):
             break
         await asyncio.sleep(POLL_INTERVAL)
-        resp = await http.post(f"{market}/trades/tasks/{trade['id']}/poll")
-        if resp.status_code != 200:
-            raise _fail("poll", f"HTTP {resp.status_code} {resp.text}")
-        status = resp.json()["status"]
+        try:
+            resp = await http.post(f"{market}/trades/tasks/{trade['id']}/poll")
+        except httpx.HTTPError:
+            break
+        if resp.status_code == 200:
+            status = resp.json()["status"]
     if status == "completed":
         # Budget had auto_accept=False: the buyer's agent accepts by hand.
-        resp = await http.post(
-            f"{market}/trades/tasks/{trade['id']}/accept",
-            json={"buyer_ref": trade["buyer_ref"], "note": "orchestrator accepted"},
-        )
-        if resp.status_code != 200:
-            raise _fail("accept", f"HTTP {resp.status_code} {resp.text}")
-        status = resp.json()["status"]
-    final = await http.get(f"{market}/trades/{trade['id']}")
-    return final.json()
+        try:
+            resp = await http.post(
+                f"{market}/trades/tasks/{trade['id']}/accept",
+                json={"buyer_ref": trade["buyer_ref"], "note": "orchestrator accepted"},
+            )
+            if resp.status_code == 200:
+                status = resp.json()["status"]
+        except httpx.HTTPError:
+            pass  # report the step as stuck-at-completed instead of crashing
+    try:
+        final = await http.get(f"{market}/trades/{trade['id']}")
+        return final.json()
+    except httpx.HTTPError:
+        return {**trade, "status": status}
 
 
 async def run(market: str, plan: Plan, as_json: bool) -> dict:

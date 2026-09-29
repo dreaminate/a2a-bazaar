@@ -33,6 +33,10 @@ class Listing(Base):
     price_amount: Mapped[int] = mapped_column(Integer)
     currency: Mapped[str] = mapped_column(String(8))
     status: Mapped[str] = mapped_column(String(20), index=True, default="active")
+    # Seller credential: SHA-256 digest of the one-time token issued at
+    # registration. Required for seller-side write operations (delist,
+    # heartbeat). Nullable only for listings created before v0.4.1.
+    seller_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_seen_at: Mapped[datetime] = mapped_column(

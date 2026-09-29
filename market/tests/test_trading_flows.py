@@ -4,7 +4,18 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from market.trading.a2a_connector import SellerTaskSnapshot
 from tests.conftest import make_card, make_payload
+
+
+def deliver(client: TestClient, trade_id: str, result) -> None:
+    """Drive a task to 'completed' via one seller poll (the delivery channel)."""
+    client.app.state.invoker.task_polls = [
+        SellerTaskSnapshot(state="COMPLETED", a2a_task_id="fake-task-1", result=result)
+    ]
+    resp = client.post(f"/trades/tasks/{trade_id}/poll")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "completed"
 
 
 def list_call(client: TestClient, amount: int = 5):
@@ -48,9 +59,7 @@ def test_task_full_lifecycle_accept_settles(client: TestClient) -> None:
     # Funds frozen: buyer down 8, escrow holds 8.
     assert client.get("/accounts/demo-buyer").json()["balance"] == 992
 
-    for event in ({"type": "started"}, {"type": "completed", "result": {"summary": "short"}}):
-        resp = client.post(f"/trades/tasks/{trade_id}/events", json=event)
-        assert resp.status_code == 200
+    deliver(client, trade_id, {"summary": "short"})
     assert client.get(f"/trades/{trade_id}").json()["status"] == "completed"
     assert client.get(f"/trades/{trade_id}").json()["result"] == {"summary": "short"}
 
@@ -71,8 +80,7 @@ def test_task_rejection_refunds_buyer(client: TestClient) -> None:
     listing = list_task(client, "formatter", amount=7)
     trade = client.post("/trades/tasks", json={"listing_id": listing["id"]})
     trade_id = trade.json()["id"]
-    client.post(f"/trades/tasks/{trade_id}/events", json={"type": "started"})
-    client.post(f"/trades/tasks/{trade_id}/events", json={"type": "completed", "result": "junk"})
+    deliver(client, trade_id, "junk")
     rejected = client.post(
         f"/trades/tasks/{trade_id}/reject", json={"reason": "wrong format"}
     )
@@ -90,15 +98,18 @@ def test_price_snapshot_isolated_from_later_edits(client: TestClient) -> None:
     trade_id = trade.json()["id"]
 
     # The seller delists and relists the same endpoint at a higher price.
-    client.post(f"/listings/{listing['id']}/delist")
+    delist = client.post(
+        f"/listings/{listing['id']}/delist",
+        headers={"Authorization": f"Bearer {listing['seller_token']}"},
+    )
+    assert delist.status_code == 200
     new_listing = client.post(
         "/listings",
         json=make_payload(make_card(name="analyzer"), model="per_task", amount=40),
     ).json()
 
     # The open trade still settles at the snapshotted 4 BAZ.
-    client.post(f"/trades/tasks/{trade_id}/events", json={"type": "started"})
-    client.post(f"/trades/tasks/{trade_id}/events", json={"type": "completed", "result": 1})
+    deliver(client, trade_id, 1)
     accepted = client.post(f"/trades/tasks/{trade_id}/accept", json={})
     assert accepted.json()["price_amount"] == 4
     entry = next(

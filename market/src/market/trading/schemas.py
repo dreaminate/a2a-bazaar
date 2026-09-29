@@ -8,7 +8,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 TradeKind = Literal["call", "task"]
-TaskEventType = Literal["started", "completed"]
 
 
 class CallCreate(BaseModel):
@@ -21,13 +20,6 @@ class TaskCreate(BaseModel):
     listing_id: str
     buyer_ref: str = "demo-buyer"
     input: Any = None
-
-
-class TaskEvent(BaseModel):
-    """Seller-side push driving the async task lifecycle."""
-
-    type: TaskEventType
-    result: Any = None
 
 
 class AcceptRequest(BaseModel):
