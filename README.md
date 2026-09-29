@@ -227,6 +227,15 @@ auto-acceptance never pays for failed work: deliverables shaped
 `{"ok": false, "error": ...}` are auto-**rejected** and refunded; legitimate
 negative findings (e.g. "your JSON is invalid") simply omit the `error` key.
 
+Credential hygiene and privacy (v0.4.2): `POST /buyers/{ref}/rotate` swaps the
+API token (the old one dies immediately); `POST /buyers/{ref}/disable` locks a
+compromised identity — spending, acceptance AND its delegated grant tokens all
+stop, while budget revocation stays available as the stop-spending path. A
+claimed buyer's money reads (`GET /accounts/{ref}`, budget detail) require the
+token, and the budget list hides claimed buyers' budgets from anonymous
+viewers. Listing registration itself stays open: it is additive (admission
+gates and endpoint probing remain the guard), never destructive.
+
 ## Pluggable persistence (v0.4)
 
 SQLite is the zero-config default. The same stack runs on PostgreSQL with the
@@ -247,7 +256,7 @@ deployments should start fresh or manage migrations externally.)
 
 | Path | What it is |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (73 tests incl. adversarial gates) |
+| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (76 tests incl. adversarial gates) |
 | `agents/` | Scripted A2A sellers, demo/autonomous/orchestrating buyers, seeder, compose smoke test |
 | `playground/` | React 19 playground: catalog, budgets & agent autopilot, multi-seller orchestration, buyer claim, trade timeline, ledger feed |
 | `deploy/` | `docker compose` one-command stack (+ PostgreSQL override) |

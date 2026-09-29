@@ -165,6 +165,7 @@ class BuyerView(BaseModel):
 
     ref: str
     claimed: bool
+    disabled: bool = False
     created_at: datetime | None = None
 
 

@@ -62,13 +62,16 @@ def get_seed_baz(request: Request) -> int:
     return request.app.state.settings.seed_baz
 
 
-def guard_buyer(request: Request, session: Session, ref: str | None) -> None:
+def guard_buyer(
+    request: Request, session: Session, ref: str | None, *, allow_disabled: bool = False
+) -> None:
     """Enforce claimed-buyer credentials for one money-affecting operation."""
     auth.require_buyer(
         session,
         ref or "",
         request.headers.get("Authorization"),
         allow_unclaimed=request.app.state.settings.allow_unclaimed,
+        allow_disabled=allow_disabled,
     )
 
 
@@ -133,8 +136,36 @@ def buyer_detail(ref: str, session: Session = Depends(get_session)) -> BuyerView
     return BuyerView(**auth.buyer_view(session, ref))
 
 
+@router.post("/buyers/{ref}/rotate", response_model=BuyerGrantView)
+def rotate_token(
+    ref: str, request: Request, session: Session = Depends(get_session)
+) -> BuyerGrantView:
+    """Credential hygiene: present the current token, receive a fresh one
+    (the previous token stops working immediately)."""
+    guard_buyer(request, session, ref)
+    token = auth.rotate_buyer_token(session, ref)
+    return BuyerGrantView(**auth.buyer_view(session, ref), api_token=token)
+
+
+@router.post("/buyers/{ref}/disable", response_model=BuyerView)
+def disable(
+    ref: str, request: Request, session: Session = Depends(get_session)
+) -> BuyerView:
+    """Compromise response: lock the identity and its delegated grant tokens.
+    Budget revocation remains available as the stop-spending path."""
+    guard_buyer(request, session, ref, allow_disabled=True)
+    auth.disable_buyer(session, ref)
+    return BuyerView(**auth.buyer_view(session, ref))
+
+
 @router.get("/accounts/{ref}", response_model=AccountView)
-def account_detail(ref: str, session: Session = Depends(get_session)) -> AccountView:
+def account_detail(
+    ref: str,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> AccountView:
+    # A claimed buyer's balance is that buyer's business alone.
+    guard_buyer(request, session, ref)
     return _account_view(session, ref)
 
 
@@ -227,14 +258,29 @@ def create_budget(
 
 @router.get("/budgets", response_model=BudgetListResponse)
 def list_budgets(
-    session: Session = Depends(get_session), limit: int = Query(100, ge=1, le=500)
+    request: Request,
+    session: Session = Depends(get_session),
+    limit: int = Query(100, ge=1, le=500),
 ) -> BudgetListResponse:
-    views = budget_service.list_budgets(session, limit=limit)
+    """Browse budgets. Budgets of CLAIMED buyers are visible only to those
+    buyers (present a valid token); anonymous viewers see unclaimed ones."""
+    viewer = auth.resolve_buyer(session, request.headers.get("Authorization"))
+    viewer_ref = viewer.ref if viewer is not None else None
+    views = [
+        v
+        for v in budget_service.list_budgets(session, limit=limit)
+        if not auth.is_claimed(session, v.buyer_ref) or viewer_ref == v.buyer_ref
+    ]
     return BudgetListResponse(items=views, total=len(views))
 
 
 @router.get("/budgets/{budget_id}", response_model=BudgetView)
-def budget_detail(budget_id: str, session: Session = Depends(get_session)) -> BudgetView:
+def budget_detail(
+    budget_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> BudgetView:
+    guard_buyer(request, session, budget_service.get_budget(session, budget_id).buyer_ref)
     return budget_service.get_budget(session, budget_id)
 
 
@@ -245,9 +291,13 @@ def revoke_budget(
     request: Request,
     session: Session = Depends(get_session),
 ) -> BudgetView:
-    # The budget's owner is the identity that must present credentials.
+    # The budget's owner is the identity that must present credentials. A
+    # DISABLED owner may still revoke — revocation only stops spending.
     guard_buyer(
-        request, session, budget_service.get_budget(session, budget_id).buyer_ref
+        request,
+        session,
+        budget_service.get_budget(session, budget_id).buyer_ref,
+        allow_disabled=True,
     )
     return budget_service.revoke_budget(session, budget_id, payload.buyer_ref)
 

@@ -28,7 +28,8 @@ _TERMINAL_STATES = {"COMPLETED", "FAILED", "CANCELED", "REJECTED"}
 def _state_name(value: int) -> str:
     from a2a.types import TaskState
 
-    return TaskState.Name(value).removeprefix("TASK_STATE_")
+    name = TaskState.Name(value).removeprefix("TASK_STATE_")
+    return "unknown" if name == "UNSPECIFIED" else name
 
 
 def _parts_text(parts: list[Part]) -> str:

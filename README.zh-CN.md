@@ -212,6 +212,13 @@ curl -s -X POST localhost:8000/trades/calls \
 失败的工作付钱：形如 `{"ok": false, "error": ...}` 的交付会被自动**拒收**并
 退款；合法的否定结论（如"JSON 无效"）去掉 `error` 键即可正常计费。
 
+凭据卫生与隐私（v0.4.2）：`POST /buyers/{ref}/rotate` 换发 API token（旧 token
+立即失效）；`POST /buyers/{ref}/disable` 锁定被泄露的身份——消费、验收及其
+委托 grant token 全部停止，预算撤销仍可用作止血通道。已认领买方的资金读取
+（`GET /accounts/{ref}`、预算详情）需要 token，预算列表对匿名访问者隐藏已
+认领买方的预算。挂牌注册本身保持开放：它是纯增量操作（准入门与端点探测仍是
+防线），不具破坏性。
+
 ## 可插拔持久化（v0.4）
 
 SQLite 是零配置默认。同一套栈也能跑在 PostgreSQL 上，且保持同样的数据库级
@@ -230,7 +237,7 @@ docker compose -f deploy/docker-compose.yml \
 
 | 路径 | 内容 |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（73 个测试，含对抗门） |
+| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（76 个测试，含对抗门） |
 | `agents/` | 脚本化 A2A 卖方、演示/自主/编排买方、播种器、compose 冒烟测试 |
 | `playground/` | React 19 Playground：目录、预算与 Agent 自动采购、多卖方编排、买方认领、交易时间线、账本流水 |
 | `deploy/` | `docker compose` 一键全栈（+ PostgreSQL 覆盖文件） |

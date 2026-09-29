@@ -40,6 +40,7 @@ export default function App() {
   const [playing, setPlaying] = useState(false);
   const [busy, setBusy] = useState(false);
   const [claimed, setClaimed] = useState<boolean | null>(null);
+  const [buyerDisabled, setBuyerDisabled] = useState(false);
   const [creds, setCreds] = useState(() => loadCredentials());
   const playingRef = useRef(false);
 
@@ -75,7 +76,10 @@ export default function App() {
     // Track whether this playground buyer is a claimed identity.
     api
       .buyerStatus(BUYER)
-      .then((s) => setClaimed(s.claimed))
+      .then((s) => {
+        setClaimed(s.claimed);
+        setBuyerDisabled(s.disabled);
+      })
       .catch(() => setClaimed(null));
   }, [creds]);
 
@@ -588,6 +592,11 @@ export default function App() {
           {claimed && !creds && (
             <span className="chip bad" title="Reset the market database or claim a different ref">
               token missing
+            </span>
+          )}
+          {buyerDisabled && (
+            <span className="chip bad" title="Disabled identities cannot spend; revoking budgets still works">
+              disabled
             </span>
           )}
           {claimed ? (

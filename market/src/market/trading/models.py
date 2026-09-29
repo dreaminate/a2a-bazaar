@@ -138,6 +138,9 @@ class Buyer(Base):
 
     ref: Mapped[str] = mapped_column(String(100), primary_key=True)
     token_hash: Mapped[str] = mapped_column(String(64))
+    # Compromise response: a disabled buyer cannot spend, accept, or buy via
+    # delegated grant tokens — but may still REVOKE budgets (stops spending).
+    disabled: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

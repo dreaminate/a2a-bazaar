@@ -53,6 +53,7 @@ def create_app(
     add_missing_sqlite_columns(
         engine, "trades", {"budget_id": "VARCHAR(32)", "events_json": "TEXT"}
     )
+    add_missing_sqlite_columns(engine, "buyers", {"disabled": "BOOLEAN"})
     install_money_gates(engine)  # append-only triggers + per-trade uniqueness
     app.state.engine = engine
     app.state.settings = settings

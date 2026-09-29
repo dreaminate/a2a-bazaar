@@ -40,7 +40,8 @@ function authHeaders(): Record<string, string> {
 }
 
 async function get<T>(path: string): Promise<T> {
-  const resp = await fetch(`${BASE}${path}`);
+  // Claimed-buyer money reads (accounts, budgets) need the token too.
+  const resp = await fetch(`${BASE}${path}`, { headers: authHeaders() });
   if (!resp.ok) throw new Error(`GET ${path} -> HTTP ${resp.status}`);
   return (await resp.json()) as T;
 }
@@ -152,8 +153,10 @@ export const api = {
     return post<Budget>(`/budgets/${budgetId}/revoke`, { buyer_ref: buyer });
   },
 
-  buyerStatus(ref: string): Promise<{ ref: string; claimed: boolean }> {
-    return get<{ ref: string; claimed: boolean }>(
+  buyerStatus(
+    ref: string,
+  ): Promise<{ ref: string; claimed: boolean; disabled: boolean }> {
+    return get<{ ref: string; claimed: boolean; disabled: boolean }>(
       `/buyers/${encodeURIComponent(ref)}`,
     );
   },

@@ -1,6 +1,6 @@
 [project]
 name = "market"
-version = "0.4.1"
+version = "0.4.2"
 description = "a2a-bazaar market core: an A2A-protocol capability marketplace reference implementation (mock currency, no real payments)."
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }

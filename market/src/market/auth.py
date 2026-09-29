@@ -62,11 +62,14 @@ def require_buyer(
     authorization: str | None,
     *,
     allow_unclaimed: bool = True,
+    allow_disabled: bool = False,
 ) -> None:
     """Guard one money-affecting operation for `ref`.
 
     - claimed buyer: the Bearer token must match the stored digest;
-    - unclaimed buyer: allowed only in lenient mode (the demo default).
+    - unclaimed buyer: allowed only in lenient mode (the demo default);
+    - disabled buyer: refused even with a valid token, unless the caller is an
+      administrative stop-spending path (budget revocation).
     """
     buyer = get_buyer(session, ref)
     if buyer is None:
@@ -92,6 +95,53 @@ def require_buyer(
             f"api token rejected for buyer '{ref}'",
             403,
         )
+    if buyer.disabled and not allow_disabled:
+        raise TradingError(
+            "buyer_disabled",
+            f"buyer '{ref}' is disabled; spending and acceptance are locked "
+            "(budget revocation remains available)",
+            403,
+        )
+
+
+def resolve_buyer(
+    session: Session, authorization: str | None
+) -> Buyer | None:
+    """The Buyer behind a VALID presented token, or None (anonymous/invalid).
+
+    Used to scope read access: a claimed buyer's money state is visible to
+    that buyer alone.
+    """
+    token = _bearer(authorization)
+    if token is None:
+        return None
+    digest = _hash_token(token)
+    for buyer in session.query(Buyer).all():
+        if hmac.compare_digest(digest, buyer.token_hash):
+            return buyer
+    return None
+
+
+def rotate_buyer_token(session: Session, ref: str) -> str:
+    """Issue a fresh one-time token (invalidates the previous one)."""
+    buyer = get_buyer(session, ref)
+    if buyer is None:
+        raise TradingError("buyer_not_claimed", f"buyer '{ref}' is not claimed", 404)
+    token = f"baz_{uuid.uuid4().hex}"
+    buyer.token_hash = _hash_token(token)
+    return token
+
+
+def disable_buyer(session: Session, ref: str) -> None:
+    """Compromise response: lock the identity AND its delegated grant tokens.
+
+    One-way on purpose (a disabled identity should not quietly come back);
+    budget revocation stays possible as the administrative stop-spending path.
+    """
+    buyer = get_buyer(session, ref)
+    if buyer is None:
+        raise TradingError("buyer_not_claimed", f"buyer '{ref}' is not claimed", 404)
+    buyer.disabled = True
 
 
 def _bearer(authorization: str | None) -> str | None:
@@ -108,14 +158,18 @@ def buyer_view(session: Session, ref: str) -> dict:
     return {
         "ref": ref,
         "claimed": buyer is not None,
+        "disabled": bool(buyer.disabled) if buyer else False,
         "created_at": buyer.created_at if buyer else None,
     }
 
 
 __all__ = [
+    "disable_buyer",
     "get_buyer",
     "is_claimed",
     "register_buyer",
     "require_buyer",
+    "resolve_buyer",
+    "rotate_buyer_token",
     "buyer_view",
 ]

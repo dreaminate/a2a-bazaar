@@ -47,7 +47,12 @@ def test_registration_returns_token_once_and_stores_hash(
     assert token.startswith("baz_")
 
     detail = client.get("/buyers/alice").json()
-    assert detail == {"ref": "alice", "claimed": True, "created_at": detail["created_at"]}
+    assert detail == {
+        "ref": "alice",
+        "claimed": True,
+        "disabled": False,
+        "created_at": detail["created_at"],
+    }
     assert "api_token" not in detail
 
     # Only the SHA-256 digest is stored, never the token itself.
@@ -199,3 +204,85 @@ def test_malformed_authorization_headers_are_rejected(client: TestClient, header
         headers={"Authorization": header} if header else None,
     )
     assert resp.status_code == 401
+
+
+def test_claimed_buyer_money_reads_require_token(client: TestClient) -> None:
+    token = register(client, "reader")
+
+    # Unclaimed buyers stay readable (zero-setup demos).
+    assert client.get("/accounts/nobody").status_code == 200
+
+    # A claimed buyer's balance is that buyer's business alone.
+    assert client.get("/accounts/reader").status_code == 401
+    assert client.get("/accounts/reader", headers=auth(token)).status_code == 200
+
+    budget = client.post(
+        "/budgets",
+        json={"buyer_ref": "reader", "per_trade_limit": 5, "total_limit": 5},
+        headers=auth(token),
+    ).json()
+    # Detail is guarded by the budget's owner...
+    assert client.get(f"/budgets/{budget['id']}").status_code == 401
+    assert client.get(f"/budgets/{budget['id']}", headers=auth(token)).status_code == 200
+
+    # ...and the list hides claimed buyers' budgets from anonymous viewers.
+    anon = client.get("/budgets").json()
+    assert all(b["buyer_ref"] != "reader" for b in anon["items"])
+    mine = client.get("/budgets", headers=auth(token)).json()
+    assert any(b["id"] == budget["id"] for b in mine["items"])
+
+
+def test_rotate_invalidates_the_previous_token(client: TestClient) -> None:
+    listing = list_call(client)
+    old = register(client, "rotator")
+    body = {"listing_id": listing["id"], "buyer_ref": "rotator"}
+
+    fresh = client.post("/buyers/rotator/rotate", headers=auth(old))
+    assert fresh.status_code == 200
+    new_token = fresh.json()["api_token"]
+
+    assert client.post("/trades/calls", json=body, headers=auth(old)).status_code == 403
+    assert client.post("/trades/calls", json=body, headers=auth(new_token)).status_code == 201
+
+    # Rotating without the current token is refused.
+    assert client.post("/buyers/rotator/rotate", headers=auth("baz_forged")).status_code == 403
+
+
+def test_disable_locks_identity_and_delegated_grants(client: TestClient) -> None:
+    listing = list_call(client, amount=2)
+    token = register(client, "victim")
+
+    budget = client.post(
+        "/budgets",
+        json={"buyer_ref": "victim", "per_trade_limit": 2, "total_limit": 4},
+        headers=auth(token),
+    ).json()
+    grant = budget["grant_token"]
+
+    disabled = client.post("/buyers/victim/disable", headers=auth(token))
+    assert disabled.status_code == 200
+    assert disabled.json()["disabled"] is True
+
+    # Valid token, disabled identity: no spending, no acceptance.
+    resp = client.post(
+        "/trades/calls",
+        json={"listing_id": listing["id"], "buyer_ref": "victim"},
+        headers=auth(token),
+    )
+    assert resp.status_code == 403
+    assert resp.json()["error"]["code"] == "buyer_disabled"
+
+    # The delegated grant token dies with the identity...
+    buy = client.post(
+        f"/budgets/{budget['id']}/buy",
+        json={"grant_token": grant, "listing_id": listing["id"], "input": "x"},
+    )
+    assert buy.status_code == 403
+    assert buy.json()["error"]["code"] == "buyer_disabled"
+
+    # ...but revocation (stop-spending) stays available to the owner.
+    revoked = client.post(
+        f"/budgets/{budget['id']}/revoke", json={"buyer_ref": "victim"}, headers=auth(token)
+    )
+    assert revoked.status_code == 200
+    assert revoked.json()["status"] == "revoked"

@@ -20,6 +20,7 @@ from datetime import datetime
 from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 
+from market.auth import get_buyer
 from market.timeutil import utcnow
 from market.trading.invoker import AgentInvoker, TaskConnector
 from market.trading.models import Budget
@@ -163,6 +164,16 @@ def buy_within_budget(
         raise TradingError(
             "budget_grant_rejected",
             f"grant token rejected for budget '{budget.id}'",
+            403,
+        )
+    owner = get_buyer(session, budget.buyer_ref)
+    if owner is not None and owner.disabled:
+        # Delegated keys die with the identity: a disabled buyer's grant
+        # tokens must not keep spending.
+        raise TradingError(
+            "buyer_disabled",
+            f"buyer '{budget.buyer_ref}' is disabled; budget '{budget.id}' "
+            "can no longer purchase (revocation remains available)",
             403,
         )
 
