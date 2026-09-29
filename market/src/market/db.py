@@ -38,6 +38,25 @@ def create_all(engine) -> None:
     Base.metadata.create_all(engine)
 
 
+def add_missing_sqlite_columns(engine, table: str, columns: dict[str, str]) -> None:
+    """Lightweight in-place upgrade for pre-existing SQLite databases.
+
+    v0.1 shipped without a migration tool; new nullable columns added in later
+    versions are appended here so a local `market.db` keeps working across
+    upgrades. Fresh databases get the columns from `create_all` and are
+    untouched by this pass.
+    """
+    if not str(engine.url).startswith("sqlite"):
+        return
+    with engine.begin() as conn:
+        existing = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")}
+        for column, ddl_type in columns.items():
+            if column not in existing:
+                conn.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {ddl_type}"
+                )
+
+
 class SessionFactory:
     """Callable wrapper so FastAPI dependencies can yield sessions."""
 

@@ -40,6 +40,11 @@ export function TradesPanel({ trades, onPoll, onAccept, busy }: TradesPanelProps
             <li key={trade.id} className="trade">
               <div className="trade-top">
                 <span className={`kind ${trade.kind}`}>{trade.kind}</span>
+                {trade.budget_id && (
+                  <span className="chip info" title={`budget ${trade.budget_id}`}>
+                    🤖 in-budget
+                  </span>
+                )}
                 <span className={`chip ${status.tone}`}>{status.label}</span>
                 <span className="price">
                   {trade.price_amount} {trade.currency}

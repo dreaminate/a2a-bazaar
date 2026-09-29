@@ -26,3 +26,8 @@ playground/dist/
 .idea/
 .vscode/
 *.swp
+
+# local agent-tooling artifacts
+.v2c/
+.video_agent/
+out/

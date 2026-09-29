@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type SortOrder } from "./api.ts";
-import type { Listing, Trade, VerifyReport, LedgerEntry } from "./types.ts";
+import type { Budget, Listing, Trade, VerifyReport, LedgerEntry } from "./types.ts";
 import type { NarrativeStep } from "./components/NarrativePanel.tsx";
+import { BudgetPanel } from "./components/BudgetPanel.tsx";
 import { Catalog } from "./components/Catalog.tsx";
 import { TradesPanel } from "./components/TradesPanel.tsx";
 import { LedgerPanel } from "./components/LedgerPanel.tsx";
@@ -14,6 +15,7 @@ const TASK_INPUT =
   "Agents list their capabilities on the market. Buyers discover them and compare " +
   "prices. A trade freezes the funds in escrow. The seller delivers the work. " +
   "The buyer accepts, and the ledger settles the payment.";
+const AUTO_INPUT = "an autonomous agent bought this inside a pre-authorized budget";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -23,6 +25,8 @@ export default function App() {
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [verify, setVerify] = useState<VerifyReport | null>(null);
   const [balance, setBalance] = useState<number | null>(null);
+  const [budgets, setBudgets] = useState<Budget[]>([]);
+  const [tokens, setTokens] = useState<Record<string, string>>({});
   const [marketUp, setMarketUp] = useState(true);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortOrder>("price_asc");
@@ -34,18 +38,20 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [ls, ts, lg, vf, acc] = await Promise.all([
+      const [ls, ts, lg, vf, acc, bs] = await Promise.all([
         api.listings({ query, sort }),
         api.trades(),
         api.ledger(),
         api.verify(),
         api.account(BUYER),
+        api.budgets(),
       ]);
       setListings(ls);
       setTrades(ts);
       setLedger(lg);
       setVerify(vf);
       setBalance(acc.balance);
+      setBudgets(bs);
       setMarketUp(true);
     } catch {
       setMarketUp(false);
@@ -214,6 +220,200 @@ export default function App() {
     [refresh, say],
   );
 
+  const createBudget = useCallback(
+    async (form: {
+      listingId: string | null;
+      perTrade: number;
+      total: number;
+      autoAccept: boolean;
+    }): Promise<Budget | null> => {
+      setBusy(true);
+      try {
+        const grant = await api.createBudget({
+          buyer_ref: BUYER,
+          listing_id: form.listingId,
+          per_trade_limit: form.perTrade,
+          total_limit: form.total,
+          auto_accept: form.autoAccept,
+        });
+        setTokens((prev) => ({ ...prev, [grant.id]: grant.grant_token }));
+        const scope = form.listingId
+          ? (listings.find((l) => l.id === form.listingId)?.agent_name ?? "listing")
+          : "any listing";
+        say(
+          `Budget authorized — up to ${form.total} BAZ total, ${form.perTrade} BAZ per trade on ${scope}` +
+            (form.autoAccept ? ", deliverables auto-accepted" : "") +
+            ". Grant token issued once; keep it.",
+          "ok",
+        );
+        return grant;
+      } catch (err) {
+        say(
+          `Budget authorize error: ${err instanceof Error ? err.message : String(err)}`,
+          "bad",
+        );
+        return null;
+      } finally {
+        await refresh();
+        setBusy(false);
+      }
+    },
+    [listings, refresh, say],
+  );
+
+  const budgetBuy = useCallback(
+    async (budget: Budget, token: string, listingId: string | null) => {
+      setBusy(true);
+      try {
+        const trade = await api.budgetBuy(budget.id, token, listingId, AUTO_INPUT);
+        if (trade.kind === "call") {
+          say(
+            trade.status === "succeeded"
+              ? `Agent bought a call for ${trade.price_amount} BAZ — settled inside the budget.`
+              : `Agent call failed (${trade.error}) — refunded, budget capacity restored.`,
+            trade.status === "succeeded" ? "ok" : "bad",
+          );
+        } else {
+          say(
+            `Agent delegated a task for ${trade.price_amount} BAZ — ${trade.status}; ` +
+              (budget.auto_accept
+                ? "the market will auto-accept the delivery."
+                : "awaiting manual acceptance."),
+          );
+        }
+      } catch (err) {
+        say(`Budget buy error: ${err instanceof Error ? err.message : String(err)}`, "bad");
+      } finally {
+        await refresh();
+        setBusy(false);
+      }
+    },
+    [refresh, say],
+  );
+
+  const revokeBudget = useCallback(
+    async (budget: Budget) => {
+      setBusy(true);
+      try {
+        await api.revokeBudget(budget.id, BUYER);
+        say(`Budget ${budget.id.slice(0, 8)} revoked — the agent can no longer spend.`);
+      } catch (err) {
+        say(
+          `Revoke error: ${err instanceof Error ? err.message : String(err)}`,
+          "bad",
+        );
+      } finally {
+        await refresh();
+        setBusy(false);
+      }
+    },
+    [refresh, say],
+  );
+
+  const playAutopilot = useCallback(async () => {
+    if (playingRef.current) return;
+    playingRef.current = true;
+    setPlaying(true);
+    setBusy(true);
+    try {
+      const found = await api.listings({ sort: "price_asc" });
+      const callTarget = found.find((l) => l.pricing.model === "per_call");
+      const taskTarget = found.find((l) => l.pricing.model === "per_task");
+      if (!callTarget || !taskTarget) {
+        say("Need per_call and per_task listings for the autopilot demo.", "bad");
+        return;
+      }
+      const callPrice = callTarget.pricing.amount;
+      const taskPrice = taskTarget.pricing.amount;
+
+      say("Buyer pre-authorizes a budget — no human touches the loop after this…");
+      const grant = await api.createBudget({
+        buyer_ref: BUYER,
+        listing_id: null,
+        per_trade_limit: taskPrice,
+        total_limit: 2 * callPrice + taskPrice,
+        auto_accept: true,
+      });
+      setTokens((prev) => ({ ...prev, [grant.id]: grant.grant_token }));
+      say(
+        `Authorized ${grant.total_limit} BAZ total, ${grant.per_trade_limit} BAZ per trade, auto-accept on — token handed to the agent.`,
+        "ok",
+      );
+      await refresh();
+      await sleep(900);
+
+      for (let i = 1; i <= 2; i++) {
+        const trade = await api.budgetBuy(
+          grant.id,
+          grant.grant_token,
+          callTarget.id,
+          `${AUTO_INPUT} (pass ${i})`,
+        );
+        say(
+          `Agent pass ${i}: bought ${callTarget.agent_name} for ${trade.price_amount} BAZ — settled.`,
+          "ok",
+        );
+        await refresh();
+        await sleep(800);
+      }
+
+      say(`Agent delegates ${taskTarget.agent_name} (${taskPrice} BAZ held in escrow)…`);
+      const task = await api.budgetBuy(
+        grant.id,
+        grant.grant_token,
+        taskTarget.id,
+        TASK_INPUT,
+      );
+      let status = task.status;
+      for (let i = 0; i < 20 && status !== "accepted"; i++) {
+        if (status === "rejected" || status === "failed") break;
+        const polled = await api.poll(task.id);
+        status = polled.status;
+        await sleep(700);
+      }
+      if (status === "accepted") {
+        say("Seller delivered — the market auto-accepted and settled. No human in the loop.", "ok");
+      } else {
+        say(`Autopilot task ended in ${status}.`, "bad");
+      }
+      await refresh();
+      await sleep(900);
+
+      try {
+        await api.budgetBuy(grant.id, grant.grant_token, callTarget.id, "one too many");
+        say("Over-budget purchase unexpectedly went through.", "bad");
+      } catch (err) {
+        say(
+          `One purchase too many refused by the market (${err instanceof Error ? err.message : "budget_exhausted"}) — the cap held.`,
+          "info",
+        );
+      }
+      try {
+        await api.budgetBuy(grant.id, "forged-token", callTarget.id, "no");
+      } catch {
+        say("Forged grant token rejected — pre-authorization is gated.", "info");
+      }
+
+      await api.revokeBudget(grant.id, BUYER);
+      say("Buyer revokes the budget; the agent's spending powers end.", "ok");
+
+      const report = await api.verify();
+      say(
+        report.ok
+          ? `Ledger integrity OK across ${report.checked_entries} entries — the agent spent exactly what was authorized.`
+          : `Ledger violations: ${report.violations.join("; ")}`,
+        report.ok ? "ok" : "bad",
+      );
+    } catch (err) {
+      say(`Autopilot stopped on error: ${err instanceof Error ? err.message : String(err)}`, "bad");
+    } finally {
+      await refresh();
+      setBusy(false);
+      setPlaying(false);
+      playingRef.current = false;
+    }
+  }, [refresh, say]);
+
   return (
     <main className="shell">
       <header>
@@ -262,6 +462,17 @@ export default function App() {
           onCall={manualCall}
           onDelegate={manualTask}
           busy={busy}
+        />
+        <BudgetPanel
+          budgets={budgets}
+          listings={listings}
+          tokens={tokens}
+          busy={busy}
+          playing={playing}
+          onCreate={createBudget}
+          onBuy={budgetBuy}
+          onRevoke={revokeBudget}
+          onAutopilot={playAutopilot}
         />
         <TradesPanel trades={trades} onPoll={manualPoll} onAccept={manualAccept} busy={busy} />
         <LedgerPanel entries={ledger} verify={verify} />

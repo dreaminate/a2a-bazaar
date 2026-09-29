@@ -108,6 +108,56 @@ async def run(market: str) -> None:
             fail("ledger verify", str(verify["violations"]))
         print(f"  ledger: {verify['checked_entries']} entries, integrity OK")
 
+        # --- v0.2: pre-authorized budget + autonomous purchasing -------------
+        budget = (
+            await http.post(
+                f"{market}/budgets",
+                json={
+                    "buyer_ref": "smoke",
+                    "listing_id": cheapest_call["id"],
+                    "per_trade_limit": call_price,
+                    "total_limit": call_price,
+                    "auto_accept": True,
+                },
+            )
+        ).json()
+        auto_call = await http.post(
+            f"{market}/budgets/{budget['id']}/buy",
+            json={
+                "grant_token": budget["grant_token"],
+                "input": "smoke autonomous purchase",
+            },
+        )
+        if auto_call.status_code != 201 or auto_call.json()["status"] != "succeeded":
+            fail("budget purchase", f"{auto_call.status_code} {auto_call.text}")
+        detail = (await http.get(f"{market}/budgets/{budget['id']}")).json()
+        if detail["spent_baz"] != call_price or detail["remaining_baz"] != 0:
+            fail("budget accounting", str(detail))
+        over = await http.post(
+            f"{market}/budgets/{budget['id']}/buy",
+            json={"grant_token": budget["grant_token"], "input": "one too many"},
+        )
+        if over.status_code != 422:
+            fail("budget exhaustion", f"expected 422, got {over.status_code} {over.text}")
+        forged = await http.post(
+            f"{market}/budgets/{budget['id']}/buy",
+            json={"grant_token": "forged", "input": "no"},
+        )
+        if forged.status_code != 403:
+            fail("budget token gate", f"expected 403, got {forged.status_code}")
+        auto_balance = (await http.get(f"{market}/accounts/smoke")).json()["balance"]
+        if auto_balance != balance - call_price:
+            fail(
+                "budget balance",
+                f"smoke buyer has {auto_balance} BAZ, expected {balance - call_price}",
+            )
+        print(f"  budget: autonomous buy settled ({call_price} BAZ), "
+              "over-limit refused, forged token rejected")
+
+        verify2 = (await http.get(f"{market}/ledger/verify")).json()
+        if not verify2["ok"]:
+            fail("ledger verify 2", str(verify2["violations"]))
+
         # Append-only gate spot check is covered by unit tests; here we assert
         # the ledger only ever grew (seq strictly increasing, newest first).
         feed = (await http.get(f"{market}/ledger", params={"limit": 1000})).json()

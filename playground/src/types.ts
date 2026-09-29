@@ -47,6 +47,7 @@ export interface Trade {
   status: TradeStatus;
   listing_id: string;
   buyer_ref: string;
+  budget_id: string | null;
   pricing_model: string;
   price_amount: number;
   currency: string;
@@ -84,4 +85,25 @@ export interface Account {
   kind: "buyer" | "seller";
   balance: number;
   currency: string;
+}
+
+export type BudgetStatus = "active" | "revoked";
+
+export interface Budget {
+  id: string;
+  buyer_ref: string;
+  listing_id: string | null;
+  per_trade_limit: number;
+  total_limit: number;
+  auto_accept: boolean;
+  status: BudgetStatus;
+  spent_baz: number;
+  remaining_baz: number;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+/** Creation response only: the grant token appears here and nowhere else. */
+export interface BudgetGrant extends Budget {
+  grant_token: string;
 }

@@ -22,7 +22,7 @@ from market.registry.service import LISTING_DELISTED
 from market.timeutil import as_utc, utcnow
 from market.trading.invoker import AgentInvoker, TaskConnector
 from market.trading.ledger import account_balance, append_entry
-from market.trading.models import TASK_TRANSITIONS, Trade
+from market.trading.models import TASK_TRANSITIONS, Budget, Trade
 from market.trading.schemas import (
     AcceptRequest,
     CallCreate,
@@ -104,6 +104,7 @@ def _new_trade(
     buyer_ref: str,
     input_payload: object,
     now: datetime,
+    budget: Budget | None = None,
 ) -> Trade:
     trade = Trade(
         id=uuid.uuid4().hex,
@@ -111,6 +112,7 @@ def _new_trade(
         status=status,
         listing_id=listing.id,
         buyer_ref=buyer_ref,
+        budget_id=budget.id if budget is not None else None,
         pricing_model=listing.pricing_model,
         price_amount=listing.price_amount,
         currency=listing.currency,
@@ -143,6 +145,7 @@ def create_call(
     *,
     seed_baz: int,
     now: datetime | None = None,
+    budget: Budget | None = None,
 ) -> TradeView:
     """Instant path: hold -> invoke seller -> settle on success / refund on failure."""
     now = now or utcnow()
@@ -164,6 +167,7 @@ def create_call(
         buyer_ref=payload.buyer_ref,
         input_payload=payload.input,
         now=now,
+        budget=budget,
     )
 
     result = invoker.invoke_call(listing.endpoint_url, payload.input)
@@ -186,6 +190,7 @@ def create_task(
     *,
     seed_baz: int,
     now: datetime | None = None,
+    budget: Budget | None = None,
 ) -> TradeView:
     """Async path: hold funds, start a real A2A task at the seller, track it."""
     now = now or utcnow()
@@ -207,6 +212,7 @@ def create_task(
         buyer_ref=payload.buyer_ref,
         input_payload=payload.input,
         now=now,
+        budget=budget,
     )
 
     snapshot = connector.start_task(listing.endpoint_url, payload.input)
@@ -224,6 +230,7 @@ def create_task(
         _transition(trade, "working")
         trade.status = "completed"
         trade.result_json = _dump(snapshot.result)
+        _maybe_auto_accept(session, trade, now=now)
     elif snapshot.state == "WORKING":
         _transition(trade, "working")
     # SUBMITTED (or any other live state): the trade stays parked as
@@ -262,6 +269,7 @@ def poll_task(
         _transition(trade, "completed")
         if snapshot.state == "COMPLETED":
             trade.result_json = _dump(snapshot.result)
+            _maybe_auto_accept(session, trade, now=now)
         else:
             # Seller-side failure surfaces as a deliverable the buyer can reject
             # (refund) rather than silently vanishing funds.
@@ -309,8 +317,34 @@ def apply_task_event(
         # Strict machine: completed is only legal from working (no jumps).
         _transition(trade, "completed")
         trade.result_json = json.dumps(event.result, ensure_ascii=False, default=str)
+        _maybe_auto_accept(session, trade, now=now)
     trade.updated_at = now
     return _trade_view(trade)
+
+
+def _maybe_auto_accept(session: Session, trade: Trade, *, now: datetime) -> None:
+    """Pre-authorized acceptance: settle completed tasks under an auto-accept budget.
+
+    Runs at the exact state-machine point where a human buyer would accept,
+    through the same `accept_task` path — so settlement discipline and the
+    ledger's one-settle-per-trade gates apply unchanged. Budgets created while
+    active keep auto-accepting their in-flight trades even after revocation
+    (revocation stops NEW purchases only).
+    """
+    if trade.kind != "task" or trade.budget_id is None or trade.status != "completed":
+        return
+    budget = session.get(Budget, trade.budget_id)
+    if budget is None or not budget.auto_accept:
+        return
+    accept_task(
+        session,
+        trade.id,
+        AcceptRequest(
+            buyer_ref=trade.buyer_ref,
+            note=f"auto-accepted under budget {budget.id}",
+        ),
+        now=now,
+    )
 
 
 def _require_buyer(trade: Trade, buyer_ref: str | None) -> None:
@@ -439,6 +473,7 @@ def _trade_view(trade: Trade) -> TradeView:
         status=trade.status,
         listing_id=trade.listing_id,
         buyer_ref=trade.buyer_ref,
+        budget_id=trade.budget_id,
         pricing_model=trade.pricing_model,
         price_amount=trade.price_amount,
         currency=trade.currency,

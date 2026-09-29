@@ -7,7 +7,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from market import __version__
 from market.config import Settings, get_settings
-from market.db import SessionFactory, create_all, make_engine, make_session_factory
+from market.db import (
+    SessionFactory,
+    add_missing_sqlite_columns,
+    create_all,
+    make_engine,
+    make_session_factory,
+)
 from market.registry.prober import EndpointProber, HttpxEndpointProber
 from market.registry.routes import registry_error_handler
 from market.registry.routes import router as registry_router
@@ -43,7 +49,8 @@ def create_app(
     )
 
     engine = make_engine(settings)
-    create_all(engine)  # idempotent; v0.1 ships without a migration tool
+    create_all(engine)  # idempotent; new nullable columns are appended in place
+    add_missing_sqlite_columns(engine, "trades", {"budget_id": "VARCHAR(32)"})
     install_money_gates(engine)  # append-only triggers + per-trade uniqueness
     app.state.engine = engine
     app.state.settings = settings

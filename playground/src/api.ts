@@ -2,6 +2,8 @@
 
 import type {
   Account,
+  Budget,
+  BudgetGrant,
   LedgerEntry,
   Listing,
   Trade,
@@ -90,5 +92,36 @@ export const api = {
 
   reject(tradeId: string, buyer: string): Promise<Trade> {
     return post<Trade>(`/trades/tasks/${tradeId}/reject`, { buyer_ref: buyer });
+  },
+
+  budgets(): Promise<Budget[]> {
+    return get<{ items: Budget[] }>("/budgets").then((r) => r.items);
+  },
+
+  createBudget(body: {
+    buyer_ref: string;
+    listing_id: string | null;
+    per_trade_limit: number;
+    total_limit: number;
+    auto_accept: boolean;
+  }): Promise<BudgetGrant> {
+    return post<BudgetGrant>("/budgets", body);
+  },
+
+  budgetBuy(
+    budgetId: string,
+    grantToken: string,
+    listingId: string | null,
+    input: unknown,
+  ): Promise<Trade> {
+    return post<Trade>(`/budgets/${budgetId}/buy`, {
+      grant_token: grantToken,
+      listing_id: listingId,
+      input,
+    });
+  },
+
+  revokeBudget(budgetId: string, buyer: string): Promise<Budget> {
+    return post<Budget>(`/budgets/${budgetId}/revoke`, { buyer_ref: buyer });
   },
 };

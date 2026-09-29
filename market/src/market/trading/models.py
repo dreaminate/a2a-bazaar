@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from market.db import Base
@@ -47,6 +56,8 @@ class Trade(Base):
         String(32), ForeignKey("listings.id"), index=True
     )
     buyer_ref: Mapped[str] = mapped_column(String(100), index=True)
+    # Set when the purchase was made autonomously under a pre-authorized budget.
+    budget_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     # Price snapshot at trade creation; later listing edits don't touch open trades.
     pricing_model: Mapped[str] = mapped_column(String(20))
     price_amount: Mapped[int] = mapped_column(Integer)
@@ -97,3 +108,39 @@ class LedgerEntry(Base):
     credit_ref: Mapped[str] = mapped_column(String(100))
     memo: Mapped[str] = mapped_column(String(300), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# --- Pre-authorized budgets --------------------------------------------------
+# A budget is what a buyer hands to their (autonomous) buying agent: spend up
+# to `total_limit` BAZ, at most `per_trade_limit` BAZ per trade, optionally
+# restricted to one listing, optionally auto-accepting task deliverables.
+# `grant_token` is the bearer secret the agent presents on every purchase.
+# Spending is derived from trades, never stored: a budget's committed BAZ is
+# the sum of prices of its non-refunded trades (failed/rejected trades gave
+# their held funds back, so they no longer consume budget capacity).
+
+BUDGET_STATUSES = ("active", "revoked")
+
+
+class Budget(Base):
+    __tablename__ = "budgets"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    buyer_ref: Mapped[str] = mapped_column(String(100), index=True)
+    # None = the agent may buy from ANY active listing within the limits.
+    listing_id: Mapped[str | None] = mapped_column(
+        String(32), ForeignKey("listings.id"), nullable=True, index=True
+    )
+    per_trade_limit: Mapped[int] = mapped_column(Integer)
+    total_limit: Mapped[int] = mapped_column(Integer)
+    # When True, completed task deliverables are accepted (and settled)
+    # automatically — the whole point of pre-authorization. When False the
+    # budget caps spending but the buyer still accepts deliveries by hand.
+    auto_accept: Mapped[bool] = mapped_column(Boolean, default=True)
+    status: Mapped[str] = mapped_column(String(10), index=True, default="active")
+    grant_token: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

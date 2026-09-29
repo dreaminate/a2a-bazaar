@@ -48,6 +48,7 @@ class TradeView(BaseModel):
     status: str
     listing_id: str
     buyer_ref: str
+    budget_id: str | None = None
     pricing_model: str
     price_amount: int
     currency: str
@@ -101,3 +102,57 @@ class VerifyResponse(BaseModel):
     violations: list[str] = Field(default_factory=list)
     checked_entries: int
     checked_accounts: int
+
+
+# --- Pre-authorized budgets ---------------------------------------------------
+
+
+class BudgetCreate(BaseModel):
+    """Standing order for a buying agent. The grant token is issued once."""
+
+    buyer_ref: str = Field(min_length=1, max_length=100)
+    listing_id: str | None = Field(
+        default=None, description="None = the agent may buy from any active listing"
+    )
+    per_trade_limit: int = Field(gt=0)
+    total_limit: int = Field(gt=0)
+    auto_accept: bool = True
+
+
+class BudgetView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    buyer_ref: str
+    listing_id: str | None
+    per_trade_limit: int
+    total_limit: int
+    auto_accept: bool
+    status: Literal["active", "revoked"]
+    spent_baz: int
+    remaining_baz: int
+    created_at: datetime
+    revoked_at: datetime | None = None
+
+
+class BudgetGrantView(BudgetView):
+    """Creation response: the grant token appears here and nowhere else."""
+
+    grant_token: str
+
+
+class BudgetBuyRequest(BaseModel):
+    """What the buyer's agent presents to purchase under a budget."""
+
+    grant_token: str
+    listing_id: str | None = None
+    input: Any = None
+
+
+class BudgetRevokeRequest(BaseModel):
+    buyer_ref: str | None = None
+
+
+class BudgetListResponse(BaseModel):
+    items: list[BudgetView]
+    total: int

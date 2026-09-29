@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from market.timeutil import utcnow
+from market.trading import budgets as budget_service
 from market.trading import service
 from market.trading.invoker import AgentInvoker, TaskConnector
 from market.trading.ledger import (
@@ -21,6 +22,12 @@ from market.trading.ledger import (
 from market.trading.schemas import (
     AcceptRequest,
     AccountView,
+    BudgetBuyRequest,
+    BudgetCreate,
+    BudgetGrantView,
+    BudgetListResponse,
+    BudgetRevokeRequest,
+    BudgetView,
     CallCreate,
     LedgerEntryView,
     LedgerListResponse,
@@ -160,6 +167,58 @@ def list_trades(
 @router.get("/trades/{trade_id}", response_model=TradeView)
 def trade_detail(trade_id: str, session: Session = Depends(get_session)) -> TradeView:
     return service.get_trade(session, trade_id)
+
+
+# --- Pre-authorized budgets ---------------------------------------------------
+
+
+@router.post("/budgets", response_model=BudgetGrantView, status_code=201)
+def create_budget(
+    payload: BudgetCreate, session: Session = Depends(get_session)
+) -> BudgetGrantView:
+    view, grant_token = budget_service.create_budget(session, payload)
+    return BudgetGrantView(**view.model_dump(), grant_token=grant_token)
+
+
+@router.get("/budgets", response_model=BudgetListResponse)
+def list_budgets(
+    session: Session = Depends(get_session), limit: int = Query(100, ge=1, le=500)
+) -> BudgetListResponse:
+    views = budget_service.list_budgets(session, limit=limit)
+    return BudgetListResponse(items=views, total=len(views))
+
+
+@router.get("/budgets/{budget_id}", response_model=BudgetView)
+def budget_detail(budget_id: str, session: Session = Depends(get_session)) -> BudgetView:
+    return budget_service.get_budget(session, budget_id)
+
+
+@router.post("/budgets/{budget_id}/revoke", response_model=BudgetView)
+def revoke_budget(
+    budget_id: str,
+    payload: BudgetRevokeRequest,
+    session: Session = Depends(get_session),
+) -> BudgetView:
+    return budget_service.revoke_budget(session, budget_id, payload.buyer_ref)
+
+
+@router.post("/budgets/{budget_id}/buy", response_model=TradeView, status_code=201)
+def buy_within_budget(
+    budget_id: str,
+    payload: BudgetBuyRequest,
+    session: Session = Depends(get_session),
+    invoker: AgentInvoker = Depends(get_invoker),
+    connector: TaskConnector = Depends(get_connector),
+    seed_baz: int = Depends(get_seed_baz),
+) -> TradeView:
+    return budget_service.buy_within_budget(
+        session,
+        budget_id,
+        payload,
+        invoker,
+        connector,
+        seed_baz=seed_baz,
+    )
 
 
 @router.get("/ledger", response_model=LedgerListResponse)
