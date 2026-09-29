@@ -149,6 +149,13 @@ curl -s -X POST localhost:8000/budgets/<id>/buy -H 'Content-Type: application/js
 BAZAAR_LLM_API_KEY=sk-… docker compose -f deploy/docker-compose.yml --profile llm up --build -d
 ```
 
+慢 LLM 还需要给市场侧留余量——A2A 单请求超时默认 15s，可配置：
+
+```bash
+MARKET_SELLER_TIMEOUT_SECONDS=60 BAZAAR_LLM_TIMEOUT_SECONDS=55 \
+  docker compose -f deploy/docker-compose.yml --profile llm up --build -d
+```
+
 ## 多卖方流水线（v0.3）
 
 编排器是**买方侧** Agent：市场不新增任何权力，每一步都是走正常预算门的
@@ -194,10 +201,16 @@ curl -s -X POST localhost:8000/trades/calls \
      -d '{"listing_id": "…", "buyer_ref": "alice", "input": "hi"}'
 ```
 
-两种凭据并存是有意为之：买方 **API token** 是根身份（交易、验收、预算管理），
-预算 **grant token** 是已认证买方交给 Agent 的委托消费钥匙。缺失/错误 token
-分别得 `401`/`403`；演示 Agent 每次运行注册一个新的已认领身份，Playground
-头部有认领/忘却控件。
+三种凭据并存是有意为之：买方 **API token** 是根身份（交易、轮询、验收、
+预算管理），预算 **grant token** 是已认证买方交给 Agent 的委托消费钥匙，
+**卖家 token**（挂牌注册时一次性发放）授权挂牌的写操作——`delist` 与
+`heartbeat`。缺失/错误 token 分别得 `401`/`403`；演示 Agent 每次运行注册一个
+新的已认领身份，Playground 头部有认领/忘却控件。
+
+交付只有一条通道：市场轮询卖家的 A2A 任务（v0.4.1 移除了无鉴权的卖家推送
+端点——它允许伪造 completed 交付并触发结算）。预授权自动验收也绝不为何
+失败的工作付钱：形如 `{"ok": false, "error": ...}` 的交付会被自动**拒收**并
+退款；合法的否定结论（如"JSON 无效"）去掉 `error` 键即可正常计费。
 
 ## 可插拔持久化（v0.4）
 
@@ -210,15 +223,16 @@ docker compose -f deploy/docker-compose.yml \
 ```
 
 本地：`cd market && uv sync --extra postgres`，然后把 `MARKET_DB_URL` 指向如
-`postgresql+psycopg://bazaar:bazaar@localhost:5432/bazaar`。
+`postgresql+psycopg://bazaar:bazaar@localhost:5432/bazaar`。（版本升级时的
+原地补列仅支持 SQLite；PostgreSQL 部署应从全新库开始或自行管理迁移。）
 
 ## 仓库结构
 
 | 路径 | 内容 |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（69 个测试，含对抗门） |
+| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（73 个测试，含对抗门） |
 | `agents/` | 脚本化 A2A 卖方、演示/自主/编排买方、播种器、compose 冒烟测试 |
-| `playground/` | React 19 Playground：实时目录、交易时间线、账本流水、一键演示 |
+| `playground/` | React 19 Playground：目录、预算与 Agent 自动采购、多卖方编排、买方认领、交易时间线、账本流水 |
 | `deploy/` | `docker compose` 一键全栈（+ PostgreSQL 覆盖文件） |
 
 ## 安全与理念

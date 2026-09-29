@@ -157,6 +157,14 @@ To try the LLM-backed seller (no key needed — it falls back deterministically)
 BAZAAR_LLM_API_KEY=sk-… docker compose -f deploy/docker-compose.yml --profile llm up --build -d
 ```
 
+Slow LLMs need headroom on the market side too — the per-request A2A timeout
+defaults to 15s and is configurable:
+
+```bash
+MARKET_SELLER_TIMEOUT_SECONDS=60 BAZAAR_LLM_TIMEOUT_SECONDS=55 \
+  docker compose -f deploy/docker-compose.yml --profile llm up --build -d
+```
+
 ## Multi-seller pipelines (v0.3)
 
 The orchestrator is a *buyer-side* agent: the market gains no new powers, every
@@ -204,11 +212,20 @@ curl -s -X POST localhost:8000/trades/calls \
      -d '{"listing_id": "…", "buyer_ref": "alice", "input": "hi"}'
 ```
 
-Two credential kinds coexist on purpose: the buyer **API token** is the root
-identity (trade, accept, budget admin), while a budget **grant token** is a
-delegated spending key an authenticated buyer hands to an agent. Wrong or
-missing tokens get `403`/`401`; the demo agents register a fresh claimed
-identity per run, and the playground has a claim/forget control in its header.
+Three credential kinds coexist on purpose: the buyer **API token** is the
+root identity (trade, poll, accept, budget admin), a budget **grant token** is
+a delegated spending key an authenticated buyer hands to an agent, and a
+**seller token** (issued once at listing registration) authorizes the listing's
+write operations — `delist` and `heartbeat`. Wrong or missing tokens get
+`403`/`401`; the demo agents register a fresh claimed identity per run, and
+the playground has a claim/forget control in its header.
+
+Delivery has exactly one channel: the market polling the seller's A2A task
+(v0.4.1 removed the unauthenticated seller-push endpoint — it allowed forging
+a completed delivery and triggering settlement). And pre-authorized
+auto-acceptance never pays for failed work: deliverables shaped
+`{"ok": false, "error": ...}` are auto-**rejected** and refunded; legitimate
+negative findings (e.g. "your JSON is invalid") simply omit the `error` key.
 
 ## Pluggable persistence (v0.4)
 
@@ -223,14 +240,16 @@ docker compose -f deploy/docker-compose.yml \
 
 Locally: `cd market && uv sync --extra postgres`, then point
 `MARKET_DB_URL` at e.g. `postgresql+psycopg://bazaar:bazaar@localhost:5432/bazaar`.
+(In-place column upgrades on version bumps are SQLite-only; PostgreSQL
+deployments should start fresh or manage migrations externally.)
 
 ## Repository layout
 
 | Path | What it is |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (69 tests incl. adversarial gates) |
+| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (73 tests incl. adversarial gates) |
 | `agents/` | Scripted A2A sellers, demo/autonomous/orchestrating buyers, seeder, compose smoke test |
-| `playground/` | React 19 playground: live catalog, trade timeline, ledger feed, one-click demo |
+| `playground/` | React 19 playground: catalog, budgets & agent autopilot, multi-seller orchestration, buyer claim, trade timeline, ledger feed |
 | `deploy/` | `docker compose` one-command stack (+ PostgreSQL override) |
 
 ## Safety & philosophy
