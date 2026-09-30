@@ -4,6 +4,7 @@ interface TradesPanelProps {
   trades: Trade[];
   onPoll: (trade: Trade) => void;
   onAccept: (trade: Trade) => void;
+  onCancel: (trade: Trade) => void;
   busy: boolean;
 }
 
@@ -16,6 +17,7 @@ const STATUS_LABEL: Record<TradeStatus, { label: string; tone: string }> = {
   accepted: { label: "accepted · settled", tone: "ok" },
   failed: { label: "failed · refunded", tone: "bad" },
   rejected: { label: "rejected · refunded", tone: "bad" },
+  canceled: { label: "canceled · refunded", tone: "bad" },
 };
 
 function resultPreview(trade: Trade): string {
@@ -25,7 +27,7 @@ function resultPreview(trade: Trade): string {
   return text.length > 90 ? `${text.slice(0, 90)}…` : text;
 }
 
-export function TradesPanel({ trades, onPoll, onAccept, busy }: TradesPanelProps) {
+export function TradesPanel({ trades, onPoll, onAccept, onCancel, busy }: TradesPanelProps) {
   return (
     <section className="panel">
       <div className="panel-head">
@@ -61,10 +63,24 @@ export function TradesPanel({ trades, onPoll, onAccept, busy }: TradesPanelProps
               {resultPreview(trade) && (
                 <pre className="result">{resultPreview(trade)}</pre>
               )}
+              {(trade.status === "canceled" || trade.status === "rejected") &&
+                trade.reject_reason && (
+                  <div className="trade-meta">reason · {trade.reject_reason}</div>
+                )}
               {trade.kind === "task" && (trade.status === "submitted" || trade.status === "working") && (
-                <button disabled={busy} onClick={() => onPoll(trade)} title="Push usually delivers; polling is the manual fallback">
-                  Poll seller
-                </button>
+                <div className="trade-actions">
+                  <button disabled={busy} onClick={() => onPoll(trade)} title="Push usually delivers; polling is the manual fallback">
+                    Poll seller
+                  </button>
+                  <button
+                    className="danger"
+                    disabled={busy}
+                    onClick={() => onCancel(trade)}
+                    title="Refund the escrow and tell the seller to stop (best-effort)"
+                  >
+                    Cancel &amp; refund
+                  </button>
+                </div>
               )}
               {trade.kind === "task" && trade.status === "completed" && (
                 <div className="trade-actions">

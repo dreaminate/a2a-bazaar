@@ -23,6 +23,8 @@ from market.timeutil import utcnow
 # call:  pending -> succeeded | failed            (terminal)
 # task:  submitted -> working -> (input_required -> working) -> completed
 #        completed -> accepted | rejected         (terminal)
+#        submitted | working -> canceled          (terminal, refund — the
+#        buyer's exit for tasks that will never deliver)
 
 CALL_STATUSES = ("pending", "succeeded", "failed")
 TASK_STATUSES = (
@@ -32,17 +34,19 @@ TASK_STATUSES = (
     "completed",
     "accepted",
     "rejected",
+    "canceled",
 )
-TERMINAL_STATUSES = ("succeeded", "failed", "accepted", "rejected")
+TERMINAL_STATUSES = ("succeeded", "failed", "accepted", "rejected", "canceled")
 
 # Allowed forward transitions; anything else is an invalid jump.
 TASK_TRANSITIONS: dict[str, set[str]] = {
-    "submitted": {"working"},
-    "working": {"input_required", "completed"},
+    "submitted": {"working", "canceled"},
+    "working": {"input_required", "completed", "canceled"},
     "input_required": {"working"},
     "completed": {"accepted", "rejected"},
     "accepted": set(),
     "rejected": set(),
+    "canceled": set(),
 }
 
 

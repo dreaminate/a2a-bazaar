@@ -27,6 +27,7 @@ from market.trading.models import TASK_TRANSITIONS, Budget, Trade
 from market.trading.schemas import (
     AcceptRequest,
     CallCreate,
+    CancelRequest,
     RejectRequest,
     TaskCreate,
     TradeView,
@@ -104,7 +105,9 @@ def budget_committed_baz(session: Session, budget_id: str) -> int:
     """
     trades = session.query(Trade).filter(Trade.budget_id == budget_id).all()
     return sum(
-        t.price_amount for t in trades if t.status not in ("failed", "rejected")
+        t.price_amount
+        for t in trades
+        if t.status not in ("failed", "rejected", "canceled")
     )
 
 
@@ -272,12 +275,14 @@ def create_task(
         # The market's request timed out but the seller task is (probably)
         # still running and a push webhook is registered: PARK in working and
         # let the terminal state arrive via push. Polling remains the manual
-        # resolution path if the seller never pushes.
+        # resolution path if the seller never pushes. Whatever the stream
+        # yielded before the wall (typically "task:working" plus the seller
+        # task id) is kept — the id is what makes cancel/poll reachable.
         trade.seller_task_id = snapshot.a2a_task_id
         trade.seller_endpoint = listing.endpoint_url
         if trade.status == "submitted":
             _transition(trade, "working")
-        events = json.loads(trade.events_json) if trade.events_json else []
+        events = list(snapshot.events)
         events.append("a2a:timeout-parked (awaiting push)")
         trade.events_json = _dump(events)
         return _trade_view(trade)
@@ -343,13 +348,20 @@ def poll_task(
     connector: TaskConnector,
     *,
     now: datetime | None = None,
+    ttl_seconds: int = 0,
 ) -> TradeView:
     """Ask the seller's A2A task for its state and mirror it into the trade."""
     now = now or utcnow()
     trade = _get_trade(session, trade_id)
     if trade.kind != "task":
         raise TradingError("not_a_task", f"trade '{trade_id}' is a {trade.kind}", 409)
-    if trade.status in ("accepted", "rejected"):
+    if ttl_seconds and _expire_stale(
+        session, trade, now=now, ttl_seconds=ttl_seconds
+    ):
+        # TTL won the race: the refund must COMMIT with this response (raising
+        # the terminal 409 below would roll the expiry back alongside it).
+        return _trade_view(trade)
+    if trade.status in ("accepted", "rejected", "canceled"):
         raise TradingError(
             "invalid_transition", f"task '{trade_id}' is already {trade.status}", 409
         )
@@ -379,6 +391,7 @@ def apply_push_notification(
     *,
     error: str | None = None,
     now: datetime | None = None,
+    ttl_seconds: int = 0,
 ) -> TradeView:
     """Apply an authenticated A2A push notification to its task trade.
 
@@ -390,7 +403,13 @@ def apply_push_notification(
     trade = _get_trade(session, trade_id)
     if trade.kind != "task":
         raise TradingError("not_a_task", f"trade '{trade_id}' is a {trade.kind}", 409)
-    if trade.status in ("accepted", "rejected"):
+    if ttl_seconds and _expire_stale(
+        session, trade, now=now, ttl_seconds=ttl_seconds
+    ):
+        # TTL won the race: drop the push (too late to deliver) and commit
+        # the refund rather than answering 409 and rolling the expiry back.
+        return _trade_view(trade)
+    if trade.status in ("accepted", "rejected", "canceled"):
         raise TradingError(
             "invalid_transition", f"task '{trade_id}' is already {trade.status}", 409
         )
@@ -512,6 +531,72 @@ def reject_task(
     return _trade_view(trade)
 
 
+def cancel_task(
+    session: Session,
+    trade_id: str,
+    request: CancelRequest,
+    connector: TaskConnector,
+    *,
+    now: datetime | None = None,
+) -> TradeView:
+    """Buyer's exit for a task that will never deliver: refund + capacity back.
+
+    The interactive half of the stranded-escrow fix (the TTL expiry in
+    `_expire_stale` is the automatic half). Only `submitted`/`working` trades
+    are cancelable — once the seller delivered, accept/reject is the
+    adjudication path. The remote A2A cancel is BEST-EFFORT: the money state
+    is decided here regardless of what the seller answers (or whether it is
+    even reachable); its outcome is only recorded in the event trace.
+    """
+    now = now or utcnow()
+    trade = _get_trade(session, trade_id)
+    _require_buyer(trade, request.buyer_ref)
+    if trade.kind != "task":
+        raise TradingError("not_a_task", f"trade '{trade_id}' is a {trade.kind}", 409)
+    if trade.seller_task_id and trade.seller_endpoint:
+        snapshot = connector.cancel_task(trade.seller_endpoint, trade.seller_task_id)
+        if snapshot.error:
+            _append_event(trade, f"a2a:cancel-failed({snapshot.error})")
+        else:
+            _append_event(trade, "a2a:cancel-sent")
+    _transition(trade, "canceled")
+    trade.reject_reason = request.reason or "buyer canceled"
+    trade.updated_at = now
+    _append_event(trade, "buyer:canceled")
+    _refund(session, trade, memo="buyer canceled task", now=now)
+    return _trade_view(trade)
+
+
+def _append_event(trade: Trade, event: str) -> None:
+    events = json.loads(trade.events_json) if trade.events_json else []
+    events.append(event)
+    trade.events_json = _dump(events)
+
+
+def _expire_stale(
+    session: Session, trade: Trade, *, now: datetime, ttl_seconds: int
+) -> bool:
+    """TTL safety net: expire task trades parked too long in submitted/working.
+
+    Lazy expiry on read (wired into get/list/poll/push) — the getter side
+    effect is deliberate: no scheduler thread, works under TestClient, and
+    the playground's 2.5s refresh loop makes stranding visible fast. A trade
+    whose `updated_at` is older than the TTL transitions to `canceled` with a
+    full refund, so escrow can never strand forever even when nobody cancels
+    by hand. Returns True when this call expired the trade.
+    """
+    if ttl_seconds <= 0 or trade.status not in ("submitted", "working"):
+        return False
+    if (now - as_utc(trade.updated_at)).total_seconds() <= ttl_seconds:
+        return False
+    _transition(trade, "canceled")
+    trade.reject_reason = "ttl:expired"
+    trade.updated_at = now
+    _append_event(trade, "ttl:expired")
+    _refund(session, trade, memo="task expired (ttl)", now=now)
+    return True
+
+
 def _settle(session: Session, trade: Trade, *, memo: str, now: datetime) -> None:
     # Settlement discipline: only accepted tasks and succeeded calls may settle.
     if trade.status not in ("accepted", "succeeded"):
@@ -541,8 +626,8 @@ def _settle(session: Session, trade: Trade, *, memo: str, now: datetime) -> None
 
 
 def _refund(session: Session, trade: Trade, *, memo: str, now: datetime) -> None:
-    # Refund discipline: only rejected tasks and failed calls may refund.
-    if trade.status not in ("rejected", "failed"):
+    # Refund discipline: only rejected/canceled tasks and failed calls may refund.
+    if trade.status not in ("rejected", "failed", "canceled"):
         raise TradingError(
             "refund_not_allowed",
             f"trade '{trade.id}' is {trade.status}; refund requires "
@@ -566,12 +651,25 @@ def _refund(session: Session, trade: Trade, *, memo: str, now: datetime) -> None
         ) from exc
 
 
-def get_trade(session: Session, trade_id: str) -> TradeView:
-    return _trade_view(_get_trade(session, trade_id))
+def get_trade(
+    session: Session, trade_id: str, *, ttl_seconds: int = 0
+) -> TradeView:
+    trade = _get_trade(session, trade_id)
+    if ttl_seconds:
+        _expire_stale(session, trade, now=utcnow(), ttl_seconds=ttl_seconds)
+    return _trade_view(trade)
 
 
-def list_trades(session: Session, *, limit: int = 200) -> list[TradeView]:
-    trades = session.query(Trade).order_by(Trade.created_at.desc()).limit(limit)
+def list_trades(
+    session: Session, *, limit: int = 200, ttl_seconds: int = 0
+) -> list[TradeView]:
+    trades = list(
+        session.query(Trade).order_by(Trade.created_at.desc()).limit(limit)
+    )
+    if ttl_seconds:
+        now = utcnow()
+        for trade in trades:
+            _expire_stale(session, trade, now=now, ttl_seconds=ttl_seconds)
     return [_trade_view(t) for t in trades]
 
 
@@ -609,6 +707,7 @@ __all__ = [
     "TradingError",
     "accept_task",
     "apply_push_notification",
+    "cancel_task",
     "create_call",
     "create_task",
     "get_trade",

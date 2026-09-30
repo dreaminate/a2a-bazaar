@@ -19,6 +19,7 @@ import httpx
 from a2a.client import ClientConfig, ClientFactory
 from a2a.client.errors import A2AClientTimeoutError
 from a2a.types import (
+    CancelTaskRequest,
     GetTaskRequest,
     Message,
     Part,
@@ -78,9 +79,25 @@ class A2AConnector:
                 # read-timeout indefinitely, so a slow (but alive) seller
                 # would otherwise hang the call forever. wait_for makes
                 # seller_timeout_seconds mean what it says.
-                return await asyncio.wait_for(
-                    operation(client), timeout=self._timeout
-                )
+                #
+                # The operation is SHIELDED so the wall cannot discard what
+                # it already collected: asyncio.wait_for cancels with
+                # CancelledError, which `_send`'s timeout handling would
+                # otherwise never see — every timeout-parked trade lost its
+                # stream events AND the seller task id. On the wall we cancel
+                # ourselves; cancellation-aware operations (`_send`) return
+                # their partials, the rest surface as TimeoutError.
+                shielded = asyncio.ensure_future(operation(client))
+                try:
+                    return await asyncio.wait_for(
+                        asyncio.shield(shielded), timeout=self._timeout
+                    )
+                except TimeoutError:
+                    shielded.cancel()
+                    try:
+                        return await shielded
+                    except asyncio.CancelledError:
+                        raise TimeoutError from None
             finally:
                 await client.close()
 
@@ -137,7 +154,16 @@ class A2AConnector:
                 elif resp.HasField("artifact_update"):
                     artifacts.append(resp.artifact_update.artifact)
                     events.append("artifact")
-        except (httpx.TimeoutException, TimeoutError, A2AClientTimeoutError):
+        except (
+            httpx.TimeoutException,
+            TimeoutError,
+            A2AClientTimeoutError,
+            asyncio.CancelledError,
+        ):
+            # CancelledError is the hard wall's own cancellation (see `_run`):
+            # keep everything collected so far and report timed_out — the
+            # caller parks the trade WITH its seller task id instead of
+            # losing it. No external canceller exists here (per-call loop).
             timed_out = True
         if final_task is not None and artifacts:
             final_task.artifacts.extend(artifacts)
@@ -233,6 +259,32 @@ class A2AConnector:
             state=state,
             a2a_task_id=a2a_task_id,
             result=_artifacts_result(task) if state in _TERMINAL_STATES else None,
+        )
+
+    def cancel_task(self, endpoint_url: str, a2a_task_id: str) -> SellerTaskSnapshot:
+        """Best-effort A2A CancelTask: the market refunds regardless of outcome.
+
+        ANY failure (dead seller, unreachable card, timeout, protocol error)
+        still reports state=CANCELED with the error recorded — the money state
+        is the MARKET's state, the remote cancel is a courtesy to the seller
+        (it interrupts producers hung in long sleeps).
+        """
+        async def operation(client):
+            return await client.cancel_task(CancelTaskRequest(id=a2a_task_id))
+
+        try:
+            task = asyncio.run(self._run(endpoint_url, operation))
+        except Exception as exc:
+            return SellerTaskSnapshot(
+                state="CANCELED",
+                a2a_task_id=a2a_task_id,
+                error=f"a2a error: {exc}",
+            )
+        state = _state_name(task.status.state)
+        return SellerTaskSnapshot(
+            state=state,
+            a2a_task_id=a2a_task_id,
+            error=None if state == "CANCELED" else f"seller task ended {state}",
         )
 
 

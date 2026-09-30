@@ -1,5 +1,54 @@
 # Changelog
 
+## v0.6.0 (2026-09-30)
+
+Buyer cancel + TTL escape for stuck task trades (sandbox finding #5:
+funds could strand in escrow forever). Marketplace precedents (MTurk /
+Stripe / Temporal / eBay) converge on interactive cancel PLUS a deadline
+that ends in refund — never auto-pay; that is the shape shipped here.
+
+- New terminal task state `canceled`, reachable from `submitted`/`working`,
+  always ending in **refund** (escrow → buyer) and budget-capacity release.
+  `completed` trades are not cancelable — accept/reject stays the
+  adjudication path. No new column: the reason reuses `reject_reason`
+  (`"buyer canceled"` / `"ttl:expired"`).
+- `POST /trades/tasks/{trade_id}/cancel` (owner-guarded like accept/reject):
+  transitions, refunds, and records `buyer:canceled` plus the remote-cancel
+  outcome (`a2a:cancel-sent` / `a2a:cancel-failed(…)`) in the event trace.
+- Best-effort remote cancel: `TaskConnector.cancel_task` → A2A
+  `CancelTaskRequest`; ANY exception reports a CANCELED snapshot with the
+  error recorded — the market cancels its own money state regardless. The
+  a2a-sdk server closes the seller task as CANCELED and interrupts producers
+  sleeping in `--task-delay-ms`.
+- TTL safety net: `MARKET_TASK_TTL_SECONDS` (default 300, 0 disables) —
+  reads of `submitted`/`working` trades (get/list/poll/push) lazily expire
+  trades whose `updated_at` is older than the TTL: `canceled`, full refund,
+  `ttl:expired` reason. Lazy-on-read is deliberate (no scheduler; works
+  under TestClient; the playground's 2.5s refresh surfaces it fast).
+- Race discipline: late pushes/polls into a canceled trade answer `409`;
+  when the TTL wins against a late push, the push is dropped and the refund
+  commits with that response (never 409-and-rollback).
+- `verify_ledger` now includes `canceled` in its zero-escrow-residue
+  terminal set; `budget_committed_baz` releases canceled trades' capacity.
+- Orchestrating buyer agent cancels on give-up (poll budget exhausted, not
+  transient transport errors), so pipelines never strand escrow.
+- Playground: "Cancel & refund" button on submitted/working task trades,
+  `canceled · refunded` status with reason line.
+- **Fixed (pre-existing, found live):** the connector's hard timeout wall
+  (`asyncio.wait_for`) cancelled `_send` with `CancelledError`, bypassing its
+  timeout handling — every timeout-parked trade lost its collected stream
+  events AND the seller task id (so neither polling nor a remote cancel
+  could ever reach the seller). The operation is now shielded: on the wall
+  the market cancels it itself and keeps the partials; parked trades carry
+  `task:working` + the seller task id, which is what makes the remote A2A
+  cancel deliverable. Verified live: cancel of a hung 30s seller records
+  `a2a:cancel-sent`, refunds, and the seller's producer genuinely never
+  delivers.
+- Tests: `market/tests/test_cancel_and_ttl.py` — transition table, refund +
+  escrow-zero + ledger integrity, budget-capacity reuse, best-effort remote
+  cancel (dead-seller path), push-after-cancel 409, TTL via list/detail/
+  poll/push, TTL-at-0 disabled, claimed-buyer 401/403, wrong-buyer 403.
+
 ## v0.5.1 (2026-09-29)
 
 - **Fixed (real-world payload):** push-webhook state parsing now normalizes

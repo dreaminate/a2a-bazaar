@@ -32,6 +32,13 @@ class RejectRequest(BaseModel):
     reason: str | None = None
 
 
+class CancelRequest(BaseModel):
+    """Buyer cancel for a stuck submitted/working task trade (refund path)."""
+
+    buyer_ref: str | None = None
+    reason: str | None = None
+
+
 class TradeView(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -24,6 +24,9 @@ services:
       MARKET_PUBLIC_URL: "http://market:8000"
       # Per-request A2A timeout toward sellers (raise for slow LLM sellers).
       MARKET_SELLER_TIMEOUT_SECONDS: "${MARKET_SELLER_TIMEOUT_SECONDS:-15}"
+      # Safety net: stuck submitted/working task trades are expired (refunded)
+      # this many seconds after their last progress. 0 disables.
+      MARKET_TASK_TTL_SECONDS: "${MARKET_TASK_TTL_SECONDS:-300}"
     ports:
       - "${MARKET_PORT:-8000}:8000"
 

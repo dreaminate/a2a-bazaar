@@ -34,6 +34,7 @@ from market.trading.schemas import (
     BuyerGrantView,
     BuyerView,
     CallCreate,
+    CancelRequest,
     LedgerEntryView,
     LedgerListResponse,
     RejectRequest,
@@ -61,6 +62,10 @@ def get_connector(request: Request) -> TaskConnector:
 
 def get_seed_baz(request: Request) -> int:
     return request.app.state.settings.seed_baz
+
+
+def get_task_ttl(request: Request) -> int:
+    return request.app.state.settings.task_ttl_seconds
 
 
 def guard_buyer(
@@ -206,11 +211,12 @@ def poll_task(
     request: Request,
     session: Session = Depends(get_session),
     connector: TaskConnector = Depends(get_connector),
+    task_ttl: int = Depends(get_task_ttl),
 ) -> TradeView:
     # Polling can drive auto-acceptance (a money move), so it belongs to the
     # buyer: claimed buyers must present their API token.
     guard_buyer(request, session, service.get_trade(session, trade_id).buyer_ref)
-    return service.poll_task(session, trade_id, connector)
+    return service.poll_task(session, trade_id, connector, ttl_seconds=task_ttl)
 
 
 @router.post("/trades/tasks/{trade_id}/accept", response_model=TradeView)
@@ -235,11 +241,30 @@ def reject(
     return service.reject_task(session, trade_id, payload)
 
 
+@router.post("/trades/tasks/{trade_id}/cancel", response_model=TradeView)
+def cancel(
+    trade_id: str,
+    payload: CancelRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+    connector: TaskConnector = Depends(get_connector),
+) -> TradeView:
+    """Buyer's escape hatch for a stuck task trade: refund, capacity back.
+
+    Allowed from `submitted`/`working` only (delivery has not happened). The
+    remote A2A cancel at the seller is best-effort — money state is decided
+    by the market regardless of the seller's fate.
+    """
+    guard_buyer(request, session, service.get_trade(session, trade_id).buyer_ref)
+    return service.cancel_task(session, trade_id, payload, connector)
+
+
 @router.get("/trades", response_model=TradeListResponse)
 def list_trades(
     request: Request,
     session: Session = Depends(get_session),
     limit: int = Query(200, ge=1, le=1000),
+    task_ttl: int = Depends(get_task_ttl),
 ) -> TradeListResponse:
     """Browse trades. Trades of CLAIMED buyers are visible only to those
     buyers (present a valid token); anonymous viewers see unclaimed ones."""
@@ -247,7 +272,7 @@ def list_trades(
     viewer_ref = viewer.ref if viewer is not None else None
     views = [
         v
-        for v in service.list_trades(session, limit=limit)
+        for v in service.list_trades(session, limit=limit, ttl_seconds=task_ttl)
         if viewer_ref == v.buyer_ref or not auth.is_claimed(session, v.buyer_ref)
     ]
     return TradeListResponse(items=views, total=len(views))
@@ -258,9 +283,10 @@ def trade_detail(
     trade_id: str,
     request: Request,
     session: Session = Depends(get_session),
+    task_ttl: int = Depends(get_task_ttl),
 ) -> TradeView:
     guard_buyer(request, session, service.get_trade(session, trade_id).buyer_ref)
-    return service.get_trade(session, trade_id)
+    return service.get_trade(session, trade_id, ttl_seconds=task_ttl)
 
 
 # --- Pre-authorized budgets ---------------------------------------------------
@@ -349,6 +375,7 @@ async def a2a_push(
     trade_id: str,
     request: Request,
     session: Session = Depends(get_session),
+    task_ttl: int = Depends(get_task_ttl),
 ) -> TradeView:
     """A2A push-notification webhook: sellers POST task updates here.
 
@@ -388,8 +415,10 @@ async def a2a_push(
         trade.seller_task_id = seller_task_id
         session.flush()
     if state is None:  # artifact-only update: nothing to mirror yet
-        return service.get_trade(session, trade_id)
-    return service.apply_push_notification(session, trade_id, state, result)
+        return service.get_trade(session, trade_id, ttl_seconds=task_ttl)
+    return service.apply_push_notification(
+        session, trade_id, state, result, ttl_seconds=task_ttl
+    )
 
 
 def _normalize_a2a_state(raw: Any) -> str | None:

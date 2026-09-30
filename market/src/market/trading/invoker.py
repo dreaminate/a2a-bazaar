@@ -1,8 +1,11 @@
 """Seller-agent invocation ports.
 
 `AgentInvoker` covers the instant-call path; task connectors additionally
-implement `start_task`/`poll_task` (see `a2a_connector.A2AConnector` for the
-real A2A implementation). `SellerTaskSnapshot` is the market-side view of a
+implement `start_task`/`poll_task`/`cancel_task` (see
+`a2a_connector.A2AConnector` for the real A2A implementation). `cancel_task`
+is BEST-EFFORT by contract: any transport failure is reported through the
+snapshot's `error` field as a CANCELED outcome — the market cancels its own
+money state regardless. `SellerTaskSnapshot` is the market-side view of a
 seller's A2A task.
 """
 
@@ -53,6 +56,8 @@ class TaskConnector(Protocol):
 
     def poll_task(self, endpoint_url: str, a2a_task_id: str) -> SellerTaskSnapshot: ...
 
+    def cancel_task(self, endpoint_url: str, a2a_task_id: str) -> SellerTaskSnapshot: ...
+
 
 class HttpxInvoker:
     """Legacy Phase 2 stand-in transport; kept for reference and local tests.
@@ -99,6 +104,12 @@ class FakeInvoker:
             )
         ]
     )
+    # Best-effort remote-cancel outcome for every cancel_task call; assertions
+    # read `cancel_calls` ((endpoint, task_id) tuples in call order).
+    task_cancel: SellerTaskSnapshot = field(
+        default_factory=lambda: SellerTaskSnapshot(state="CANCELED")
+    )
+    cancel_calls: list[tuple[str, str]] = field(default_factory=list)
 
     def invoke_call(self, endpoint_url: str, payload: Any) -> InvocationResult:
         if self.result is not None:
@@ -114,3 +125,7 @@ class FakeInvoker:
         if self.task_polls:
             return self.task_polls.pop(0)
         return SellerTaskSnapshot(state="COMPLETED", a2a_task_id=a2a_task_id)
+
+    def cancel_task(self, endpoint_url: str, a2a_task_id: str) -> SellerTaskSnapshot:
+        self.cancel_calls.append((endpoint_url, a2a_task_id))
+        return self.task_cancel

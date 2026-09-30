@@ -183,6 +183,13 @@ button.chain {
 button.chain:hover:not(:disabled) {
   border-color: #d8a8e8;
 }
+button.danger {
+  border-color: #8c3b3b;
+  background: rgba(140, 59, 59, 0.2);
+}
+button.danger:hover:not(:disabled) {
+  border-color: #e08a8a;
+}
 
 /* catalog cards */
 .cards {

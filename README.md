@@ -60,6 +60,7 @@ flowchart LR
 - **Trading** — instant calls and async tasks over A2A `message/stream` (SSE),
   mirrored into a strict market state machine:
   `submitted → working → completed → accepted/rejected`, no illegal jumps.
+  Stuck tasks have a buyer exit: `submitted/working → canceled` (refund).
   Each trade records the seller's actual stream trace
   (`task:working → artifact → status:completed`).
 - **Delivery channels** — polling (`tasks/get`) AND A2A push notifications:
@@ -282,19 +283,45 @@ market  --same mirror core as polling: auto-accept / reject / settle
   it — verified with a 2s seller under a 1s timeout, zero polls. The first
   push also reveals the seller-side task id, restoring polling as the manual
   resolution path; without a webhook the old fail+refund semantics apply. If
-  a seller vanishes without ever pushing, its parked trades stay in escrow
-  (visible, not silently refunded).
+  a seller vanishes without ever pushing, its parked trades can be canceled
+  by the buyer (refund) and fall back to the market TTL (see v0.6).
 - Sellers opt into a visible WORKING window with `--task-delay-ms` (the
   compose stack runs text-summarizer at 250ms), which is what the smoke test
   uses to assert delivery with **zero poll calls**.
 - Set `MARKET_PUBLIC_URL` to the URL sellers use to reach the market
   (`http://market:8000` in compose).
 
+## Buyer cancel & TTL escape (v0.6)
+
+A task trade parked in `submitted`/`working` used to have no buyer-side exit
+(sandbox finding: funds could strand in escrow forever). v0.6 adds the two
+exits marketplace systems converge on — interactive cancel **plus** a
+deadline that ends in refund; no timeout ever auto-pays:
+
+- **`POST /trades/tasks/{trade_id}/cancel`** (owner-guarded like
+  accept/reject) moves the trade to the new terminal state `canceled`:
+  escrow → buyer, budget capacity released. The reason is kept in
+  `reject_reason` (`"buyer canceled"` by default; TTL writes `"ttl:expired"`).
+- The market also sends a **best-effort** A2A `tasks/cancel` to the seller —
+  the SDK closes the seller task as CANCELED and genuinely interrupts
+  producers hung in `--task-delay-ms` sleeps. If the seller is dead or
+  unreachable the local cancel+refund still happen; the outcome is only
+  recorded in the event trace (`a2a:cancel-sent` / `a2a:cancel-failed(…)`).
+- **TTL safety net:** `MARKET_TASK_TTL_SECONDS` (default 300, `0` disables) —
+  any read of a `submitted`/`working` trade whose `updated_at` is older than
+  the TTL expires it to `canceled` with a full refund. Lazy expiry on read:
+  no scheduler thread, and the playground's 2.5s refresh surfaces it fast.
+- `completed` trades are NOT cancelable — once delivered, accept/reject is
+  the adjudication path. Late pushes/polls into a canceled trade answer
+  `409`, so no channel can resurrect (or pay for) a canceled task.
+- The orchestrating buyer agent cancels on give-up (poll budget exhausted),
+  so pipelines never strand escrow either.
+
 ## Repository layout
 
 | Path | What it is |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (86 tests incl. adversarial gates) |
+| `market/` | Python · FastAPI + a2a-sdk — registry, trading, acceptance, settlement ledger (111 tests incl. adversarial gates) |
 | `agents/` | Scripted A2A sellers, demo/autonomous/orchestrating buyers, seeder, compose smoke test |
 | `playground/` | React 19 playground: catalog, budgets & agent autopilot, multi-seller orchestration, buyer claim, trade timeline, ledger feed |
 | `deploy/` | `docker compose` one-command stack (+ PostgreSQL override) |
@@ -320,6 +347,10 @@ market  --same mirror core as polling: auto-accept / reject / settle
 - [x] v0.4 — claimable buyer identities (Bearer authn on every money op,
       delegated grant tokens) and pluggable persistence (PostgreSQL with the
       same DB-level money gates)
+- [x] v0.5 — A2A push notifications: per-trade webhook tokens, shared
+      mirror core, timeout-parked trades completed by the terminal push
+- [x] v0.6 — buyer cancel + TTL escape for stuck task trades: terminal
+      `canceled` (refund), best-effort remote A2A cancel, lazy TTL expiry
 
 ## Contributing
 

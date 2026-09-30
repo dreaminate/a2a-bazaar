@@ -41,7 +41,7 @@ from market.trading.service import (
 )
 
 # Trades whose holds were refunded give their budget capacity back.
-_CAPACITY_RELEASED_STATUSES = ("failed", "rejected")
+_CAPACITY_RELEASED_STATUSES = ("failed", "rejected", "canceled")
 
 
 def _get_budget(session: Session, budget_id: str) -> Budget:

@@ -221,7 +221,9 @@ def verify_ledger(session: Session) -> VerifyReport:
             violations.append(f"trade {trade_id}: {len(refunds)} refunds")
         if settles and refunds:
             violations.append(f"trade {trade_id}: settled AND refunded")
-        if trade is not None and trade.status in ("accepted", "rejected", "succeeded", "failed"):
+        if trade is not None and trade.status in (
+            "accepted", "rejected", "succeeded", "failed", "canceled",
+        ):
             escrow = account_balance(session, "escrow", trade_id)
             if escrow != 0:
                 violations.append(

@@ -39,7 +39,8 @@ export type TradeStatus =
   | "succeeded"
   | "failed"
   | "accepted"
-  | "rejected";
+  | "rejected"
+  | "canceled";
 
 export interface Trade {
   id: string;

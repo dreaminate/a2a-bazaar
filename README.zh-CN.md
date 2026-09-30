@@ -56,7 +56,8 @@ flowchart LR
   skills、端点不可达、重复挂牌。
 - **交易** —— 即时调用与异步任务走 A2A `message/stream`（SSE 流式），镜像进
   市场严格状态机：`submitted → working → completed → accepted/rejected`，
-  禁止非法跳转；每笔交易记录卖方真实的流事件轨迹
+  禁止非法跳转；卡住的任务有买方出口：`submitted/working → canceled`
+  （退款）。每笔交易记录卖方真实的流事件轨迹
   （`task:working → artifact → status:completed`）。
 - **交付通道** —— 轮询（`tasks/get`）与 A2A push-notification 并存：市场通过
   标准 A2A 配置为每笔任务注册 webhook（一次性 token，仅存摘要）；卖家把任务
@@ -256,17 +257,38 @@ docker compose -f deploy/docker-compose.yml \
   （事件轨迹记 `a2a:timeout-parked`），终态推送完成它——已用「2 秒卖家 +
   1 秒超时」零轮询实测。首个推送还会带回卖家侧任务 id，恢复轮询作为手动
   解套通道；未配 webhook 则保持原有的失败退款语义。若卖家彻底消失且从未
-  推送，停车交易的资金滞留托管（可见、不会被静默退款）。
+  推送，停车交易可由买方取消（退款），并有市场 TTL 兜底（见 v0.6）。
 - 卖家用 `--task-delay-ms` 制造可见的 WORKING 窗口（compose 的
   text-summarizer 为 250ms），smoke 以此断言**零轮询**完成交付。
 - `MARKET_PUBLIC_URL` 指定卖家可达的市场地址（compose 内为
   `http://market:8000`）。
 
+## 买方取消与 TTL 兜底（v0.6）
+
+驻留在 `submitted`/`working` 的任务交易此前没有买方出口（沙箱实测：资金可能
+永远滞留托管）。v0.6 加上了市场系统的通行双出口——交互式取消 **加** 以退款
+收尾的期限；任何超时都不会自动付款：
+
+- **`POST /trades/tasks/{trade_id}/cancel`**（与验收/拒收同款属主门）把交易
+  转入新终态 `canceled`：托管 → 买方退款、预算额度同步释放。原因写入
+  `reject_reason`（默认 `"buyer canceled"`；TTL 过期写 `"ttl:expired"`）。
+- 市场同时向卖家发**尽力而为**的 A2A `tasks/cancel`——SDK 会把卖家任务收尾
+  为 CANCELED，并真实中断卡在 `--task-delay-ms` 睡眠里的生产者。卖家已死或
+  不可达时本地取消+退款照常发生；结果只记入事件轨迹
+  （`a2a:cancel-sent` / `a2a:cancel-failed(…)`）。
+- **TTL 兜底：** `MARKET_TASK_TTL_SECONDS`（默认 300，`0` 关闭）——任何对
+  `submitted`/`working` 交易的读取，只要其 `updated_at` 早于 TTL，就把它过期
+  成 `canceled` 并全额退款。读取时惰性过期：没有调度线程，Playground 的
+  2.5 秒刷新让它很快可见。
+- `completed` 交易**不可取消**——已交付即走验收/拒收裁决。取消后迟到的推送/
+  轮询一律 `409`，任何通道都无法复活（或替）已取消的任务。
+- 编排买方在放弃等待（轮询预算耗尽）时主动取消，流水线也不会滞留托管资金。
+
 ## 仓库结构
 
 | 路径 | 内容 |
 |---|---|
-| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（86 个测试，含对抗门） |
+| `market/` | Python · FastAPI + a2a-sdk —— 注册台、交易、验收、结算账本（111 个测试，含对抗门） |
 | `agents/` | 脚本化 A2A 卖方、演示/自主/编排买方、播种器、compose 冒烟测试 |
 | `playground/` | React 19 Playground：目录、预算与 Agent 自动采购、多卖方编排、买方认领、交易时间线、账本流水 |
 | `deploy/` | `docker compose` 一键全栈（+ PostgreSQL 覆盖文件） |
@@ -289,6 +311,10 @@ docker compose -f deploy/docker-compose.yml \
 - [x] v0.3 —— 买方跨多卖方编排（计划 → 输出接驳 → 单一预算，首败即停）
 - [x] v0.4 —— 可认领买方身份（动钱操作全量 Bearer 认证 + 委托 grant token）
       与可插拔持久化（PostgreSQL，同样的数据库级资金门）
+- [x] v0.5 —— A2A push-notification：按交易 webhook token、共享镜像内核、
+      超时停车交易由终态推送完成
+- [x] v0.6 —— 卡住任务交易的买方取消 + TTL 兜底：终态 `canceled`（退款）、
+      尽力而为的远端 A2A 取消、读取时惰性 TTL 过期
 
 ## 参与贡献
 

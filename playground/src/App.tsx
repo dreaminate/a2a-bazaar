@@ -156,7 +156,7 @@ export default function App() {
       await sleep(1100);
 
       let status = taskTrade.status;
-      for (let i = 0; i < 20 && status !== "completed"; i++) {
+      for (let i = 0; i < 20 && status !== "completed" && status !== "canceled"; i++) {
         const polled = await api.poll(taskTrade.id);
         status = polled.status;
         if (status === "working") say("Polling the seller's A2A task — working…");
@@ -230,7 +230,7 @@ export default function App() {
       const task = await api.budgetBuy(grant.id, grant.grant_token, taskTarget.id, TASK_INPUT);
       let status = task.status;
       for (let i = 0; i < 20 && status !== "accepted"; i++) {
-        if (status === "rejected" || status === "failed") break;
+        if (status === "rejected" || status === "failed" || status === "canceled") break;
         status = (await api.poll(task.id)).status;
         await sleep(700);
       }
@@ -347,6 +347,26 @@ export default function App() {
         );
       } catch (err) {
         say(`Accept error: ${err instanceof Error ? err.message : String(err)}`, "bad");
+      } finally {
+        await refresh();
+        setBusy(false);
+      }
+    },
+    [refresh, say],
+  );
+
+  const manualCancel = useCallback(
+    async (trade: Trade) => {
+      setBusy(true);
+      try {
+        const canceled = await api.cancel(trade.id, BUYER);
+        say(
+          `Canceled ${trade.id.slice(0, 8)} — ${canceled.price_amount} BAZ refunded from escrow` +
+            " (remote seller told to stop, best-effort).",
+          "ok",
+        );
+      } catch (err) {
+        say(`Cancel error: ${err instanceof Error ? err.message : String(err)}`, "bad");
       } finally {
         await refresh();
         setBusy(false);
@@ -501,7 +521,7 @@ export default function App() {
       );
       let status = task.status;
       for (let i = 0; i < 20 && status !== "accepted"; i++) {
-        if (status === "rejected" || status === "failed") break;
+        if (status === "rejected" || status === "failed" || status === "canceled") break;
         const polled = await api.poll(task.id);
         status = polled.status;
         await sleep(700);
@@ -641,7 +661,13 @@ export default function App() {
           onRevoke={revokeBudget}
           onAutopilot={playAutopilot}
         />
-        <TradesPanel trades={trades} onPoll={manualPoll} onAccept={manualAccept} busy={busy} />
+        <TradesPanel
+          trades={trades}
+          onPoll={manualPoll}
+          onAccept={manualAccept}
+          onCancel={manualCancel}
+          busy={busy}
+        />
         <LedgerPanel entries={ledger} verify={verify} />
         <NarrativePanel steps={steps} playing={playing} />
       </div>

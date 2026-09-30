@@ -54,13 +54,18 @@ async def _drive_trade(
     if trade["kind"] == "call":
         return trade
     status = trade["status"]
+    exhausted_budget = True  # did we genuinely give up waiting (vs. a verdict)?
     for _ in range(POLL_ROUNDS):
-        if status in ("accepted", "rejected", "failed", "completed"):
+        if status in ("accepted", "rejected", "failed", "canceled", "completed"):
+            exhausted_budget = False
             break
         await asyncio.sleep(POLL_INTERVAL)
         try:
             resp = await http.post(f"{market}/trades/tasks/{trade['id']}/poll")
         except httpx.HTTPError:
+            # Transport hiccup, not a verdict on the task — leave it to the
+            # market's own TTL net rather than canceling on a maybe-blip.
+            exhausted_budget = False
             break
         if resp.status_code == 200:
             status = resp.json()["status"]
@@ -75,6 +80,21 @@ async def _drive_trade(
                 status = resp.json()["status"]
         except httpx.HTTPError:
             pass  # report the step as stuck-at-completed instead of crashing
+    elif exhausted_budget and status in ("submitted", "working"):
+        # Gave up waiting: cancel so the escrow refund + budget-capacity
+        # release happen now instead of stranding until the market TTL.
+        try:
+            resp = await http.post(
+                f"{market}/trades/tasks/{trade['id']}/cancel",
+                json={
+                    "buyer_ref": trade["buyer_ref"],
+                    "reason": "orchestrator gave up waiting",
+                },
+            )
+            if resp.status_code == 200:
+                status = resp.json()["status"]
+        except httpx.HTTPError:
+            pass  # the market's TTL net still catches it later
     try:
         final = await http.get(f"{market}/trades/{trade['id']}")
         return final.json()

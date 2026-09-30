@@ -122,6 +122,10 @@ export const api = {
     return post<Trade>(`/trades/tasks/${tradeId}/reject`, { buyer_ref: buyer });
   },
 
+  cancel(tradeId: string, buyer: string): Promise<Trade> {
+    return post<Trade>(`/trades/tasks/${tradeId}/cancel`, { buyer_ref: buyer });
+  },
+
   budgets(): Promise<Budget[]> {
     return get<{ items: Budget[] }>("/budgets").then((r) => r.items);
   },

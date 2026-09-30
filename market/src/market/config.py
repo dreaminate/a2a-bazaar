@@ -37,6 +37,11 @@ class Settings:
     # When False, every buyer must be registered (POST /buyers) before any
     # money moves — strict mode for operators; demos rely on the lenient True.
     allow_unclaimed: bool = True
+    # TTL safety net for task trades parked in submitted/working: once a trade
+    # has not advanced for this many seconds, any read (get/list/poll/push)
+    # expires it to 'canceled' with a full refund — escrow can never strand
+    # forever, even if nobody cancels by hand. 0 disables the net.
+    task_ttl_seconds: int = 300
 
 
 def get_settings() -> Settings:
@@ -65,4 +70,7 @@ def get_settings() -> Settings:
         seed_baz=max(0, int(os.environ.get("MARKET_SEED_BAZ", Settings.seed_baz))),
         allow_unclaimed=os.environ.get("MARKET_ALLOW_UNCLAIMED", "true").lower()
         not in ("false", "0", "no"),
+        task_ttl_seconds=max(
+            0, int(os.environ.get("MARKET_TASK_TTL_SECONDS", Settings.task_ttl_seconds))
+        ),
     )
