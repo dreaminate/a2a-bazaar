@@ -20,6 +20,12 @@ from an input_required trade were cancel and the TTL net).
   cancel/TTL remain available.
 - Playground: answer box on input_required trades ("Send answer");
   README state-machine wording updated.
+- Compose smoke covers the full answer loop: the smoke-profile-only
+  `ask-summarizer` seller (new `--ask-input` executor mode) parks its
+  task in INPUT_REQUIRED on the first execute and delivers on the
+  buyer's resumed message; the smoke buys it, asserts the park, answers
+  via `/input`, accepts and settles. Fixture listings are excluded from
+  the smoke's per_task selection.
 
 ## v0.6.1 (2026-09-30)
 

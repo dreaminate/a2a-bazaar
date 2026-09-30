@@ -55,12 +55,19 @@ services:
       BAZAAR_LLM_MODEL: "${BAZAAR_LLM_MODEL:-gpt-4o-mini}"
     command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "llm-writer", "--port", "9006", "--public-url", "http://seller-llm-writer:9006/"]
 
-  # Smoke-profile fixture: stalls in WORKING for 60s so the smoke can assert
-  # the buyer-cancel escape (refund + remote A2A cancel) end to end.
+  # Smoke-profile fixtures: `seller-hung` stalls in WORKING for 60s so the
+  # smoke can assert the buyer-cancel escape (refund + remote A2A cancel);
+  # `seller-ask` parks in INPUT_REQUIRED and delivers on the buyer's answer
+  # (--ask-input), covering the market's /input path end to end.
   seller-hung:
     <<: *agents-build
     profiles: ["smoke"]
     command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "hung-summarizer", "--port", "9007", "--public-url", "http://seller-hung:9007/", "--task-delay-ms", "60000"]
+
+  seller-ask:
+    <<: *agents-build
+    profiles: ["smoke"]
+    command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "ask-summarizer", "--port", "9008", "--public-url", "http://seller-ask:9008/", "--ask-input"]
 
   seeder:
     <<: *agents-build
@@ -83,13 +90,14 @@ services:
       - seller-llm-writer
     restart: "no"
 
-  seeder-hung:
+  seeder-fixtures:
     <<: *agents-build
     profiles: ["smoke"]
-    command: ["uv", "run", "python", "-m", "bazaar_agents.seed", "--market", "http://market:8000", "--seller", "hung-summarizer=http://seller-hung:9007/"]
+    command: ["uv", "run", "python", "-m", "bazaar_agents.seed", "--market", "http://market:8000", "--seller", "hung-summarizer=http://seller-hung:9007/", "--seller", "ask-summarizer=http://seller-ask:9008/"]
     depends_on:
       - market
       - seller-hung
+      - seller-ask
     restart: "no"
 
   playground:
@@ -107,5 +115,5 @@ services:
     depends_on:
       - market
       - seeder
-      - seeder-hung
+      - seeder-fixtures
     restart: "no"

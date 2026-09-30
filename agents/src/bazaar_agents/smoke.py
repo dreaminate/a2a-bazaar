@@ -82,12 +82,13 @@ async def run(market: str) -> None:
         if listings.get("total", 0) < EXPECTED_SELLERS:
             fail("listings", f"expected >= {EXPECTED_SELLERS} listings, got {listings['total']}")
         per_call = [v for v in listings["items"] if v["pricing"]["model"] == "per_call"]
-        # Exclude the smoke-profile hung fixture: it would otherwise be a
-        # valid price_asc tie/win for per_task[0] and stall the main loop.
+        # Exclude the smoke-profile fixtures: they would otherwise be valid
+        # price_asc contenders for per_task[0] and stall or derail the main loop.
+        fixture_names = {"hung-summarizer", "ask-summarizer"}
         per_task = [
             v
             for v in listings["items"]
-            if v["pricing"]["model"] == "per_task" and v["agent_name"] != "hung-summarizer"
+            if v["pricing"]["model"] == "per_task" and v["agent_name"] not in fixture_names
         ]
         if not per_call or not per_task:
             fail("listings", "need at least one per_call and one per_task listing")
@@ -337,6 +338,67 @@ async def run(market: str) -> None:
                 f"balance {after_cancel} != {before_cancel} (escrow did not refund)",
             )
         print("  cancel: stuck task canceled, remote cancel delivered, escrow refunded")
+
+        # --- v0.6.2: the INPUT_REQUIRED answer loop. The ask fixture parks
+        # its task in INPUT_REQUIRED; the buyer answers via /input; the
+        # seller resumes and delivers; the buyer accepts and settles.
+        ask = None
+        for _ in range(30):  # seeder-fixtures lands its listing a beat later
+            items = (await http.get(f"{market}/listings")).json()["items"]
+            ask = next(
+                (v for v in items if v["agent_name"] == "ask-summarizer"), None
+            )
+            if ask is not None:
+                break
+            await asyncio.sleep(1.0)
+        if ask is None:
+            fail("ask seller", "ask-summarizer listing never appeared")
+        before_answer = (await http.get(f"{market}/accounts/{buyer}")).json()["balance"]
+        asked = await http.post(
+            f"{market}/trades/tasks",
+            json={
+                "listing_id": ask["id"],
+                "buyer_ref": buyer,
+                "input": "summarize what I answer with",
+            },
+        )
+        if asked.status_code != 201:
+            fail("ask task buy", f"{asked.status_code} {asked.text}")
+        asked_id = asked.json()["id"]
+        if asked.json()["status"] != "input_required":
+            fail("ask park", f"expected input_required, got {asked.json()['status']}")
+        after_buy = (await http.get(f"{market}/accounts/{buyer}")).json()["balance"]
+        answered = await http.post(
+            f"{market}/trades/tasks/{asked_id}/input",
+            json={
+                "buyer_ref": buyer,
+                "input": "agents trade on the bazaar. buyers hold funds in "
+                "escrow. sellers deliver and get settled on acceptance.",
+            },
+        )
+        if answered.status_code != 200 or answered.json()["status"] != "completed":
+            fail("answer", f"{answered.status_code} {answered.text}")
+        summary = (answered.json().get("result") or {}).get("summary")
+        if not summary:
+            fail("answer result", str(answered.json()["result"]))
+        still_held = (await http.get(f"{market}/accounts/{buyer}")).json()["balance"]
+        if still_held != after_buy:
+            fail(
+                "answer balance",
+                f"{still_held} != {after_buy} (answering moved money)",
+            )
+        accept_ask = await http.post(
+            f"{market}/trades/tasks/{asked_id}/accept", json={"buyer_ref": buyer}
+        )
+        if accept_ask.status_code != 200 or accept_ask.json()["status"] != "accepted":
+            fail("answer accept", f"{accept_ask.status_code} {accept_ask.text}")
+        after_accept = (await http.get(f"{market}/accounts/{buyer}")).json()["balance"]
+        if after_accept != before_answer - ask["pricing"]["amount"]:
+            fail(
+                "answer settle",
+                f"{after_accept} != {before_answer - ask['pricing']['amount']}",
+            )
+        print("  input loop: seller asked, buyer answered, delivery accepted and settled")
 
         verify2 = (await http.get(f"{market}/ledger/verify")).json()
         if not verify2["ok"]:

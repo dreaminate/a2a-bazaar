@@ -206,6 +206,22 @@ SELLERS: tuple[SellerSpec, ...] = (
         fn=summarize,
     ),
     SellerSpec(
+        key="ask-summarizer",
+        name="ask-summarizer",
+        description=(
+            "Summarization twin that parks its task in A2A INPUT_REQUIRED and "
+            "delivers on the buyer's answer — smoke-profile-only fixture for "
+            "the answer loop (run with --ask-input)"
+        ),
+        skill_id="summarize",
+        skill_name="Summarize",
+        skill_description="Summarizes the text the buyer answers with",
+        tags=("text", "nlp", "smoke-fixture"),
+        pricing_model="per_task",
+        price_baz=9,
+        fn=summarize,
+    ),
+    SellerSpec(
         key="llm-writer",
         name="llm-writer",
         description=(
