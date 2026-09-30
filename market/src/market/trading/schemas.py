@@ -39,6 +39,13 @@ class CancelRequest(BaseModel):
     reason: str | None = None
 
 
+class TaskInputRequest(BaseModel):
+    """The buyer's answer to a seller task parked in input_required."""
+
+    buyer_ref: str | None = None
+    input: Any = None
+
+
 class TradeView(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

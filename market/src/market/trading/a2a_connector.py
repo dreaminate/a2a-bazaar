@@ -102,12 +102,15 @@ class A2AConnector:
                 await client.close()
 
     @staticmethod
-    def _request(payload: Any, push: Any | None = None) -> SendMessageRequest:
+    def _request(
+        payload: Any, push: Any | None = None, task_id: str | None = None
+    ) -> SendMessageRequest:
         text = payload if isinstance(payload, str) else json.dumps(payload, default=str)
         message = Message(
             role=Role.ROLE_USER,
             parts=[Part(text=text)],
             message_id=uuid.uuid4().hex,
+            task_id=task_id,
         )
         request = SendMessageRequest(message=message)
         if push is not None:
@@ -119,7 +122,11 @@ class A2AConnector:
         return request
 
     async def _send(
-        self, client, payload: Any, push: Any | None = None
+        self,
+        client,
+        payload: Any,
+        push: Any | None = None,
+        task_id: str | None = None,
     ) -> tuple[Message | None, Any, list[str], bool]:
         """Send message/send-stream; return (reply, final_task, event_trace,
         timed_out).
@@ -128,7 +135,9 @@ class A2AConnector:
         back onto the final task so downstream `_artifacts_result` sees them.
         On a read TIMEOUT everything collected so far is kept (typically the
         WORKING task event with its id) and `timed_out=True` is reported, so
-        callers can park the trade instead of failing it.
+        callers can park the trade instead of failing it. With `task_id` the
+        message continues an EXISTING seller task (the INPUT_REQUIRED answer
+        path) instead of starting a new one.
         """
         final_task = None
         reply = None
@@ -136,7 +145,9 @@ class A2AConnector:
         artifacts = []
         timed_out = False
         try:
-            async for resp in client.send_message(self._request(payload, push)):
+            async for resp in client.send_message(
+                self._request(payload, push, task_id)
+            ):
                 if resp.HasField("message"):
                     reply = resp.message
                     events.append("message")
@@ -285,6 +296,61 @@ class A2AConnector:
             state=state,
             a2a_task_id=a2a_task_id,
             error=None if state == "CANCELED" else f"seller task ended {state}",
+        )
+
+    def resume_task(
+        self, endpoint_url: str, a2a_task_id: str, payload: Any
+    ) -> SellerTaskSnapshot:
+        """Answer an INPUT_REQUIRED task: message/send bound to the task id.
+
+        Same stream/wall semantics as `start_task`; the seller consumes the
+        message within its existing task and the returned snapshot mirrors
+        like any other live state. A transport failure (state=FAILED with an
+        error, no stream events) means the message never landed — the trade
+        stays answerable, it must NOT be failed.
+        """
+        try:
+            reply, task, events, timed_out = asyncio.run(
+                self._run(
+                    endpoint_url,
+                    lambda client: self._send(client, payload, task_id=a2a_task_id),
+                )
+            )
+        except (httpx.TimeoutException, TimeoutError, A2AClientTimeoutError):
+            return SellerTaskSnapshot(
+                state="WORKING",
+                a2a_task_id=a2a_task_id,
+                timed_out=True,
+                error="a2a timeout: answer sent but no seller event in time",
+            )
+        except Exception as exc:
+            return SellerTaskSnapshot(
+                state="FAILED", a2a_task_id=a2a_task_id, error=f"a2a error: {exc}"
+            )
+        if task is not None:
+            state = _state_name(task.status.state)
+            return SellerTaskSnapshot(
+                state=state,
+                a2a_task_id=task.id or a2a_task_id,
+                result=_artifacts_result(task) if state in _TERMINAL_STATES else None,
+                events=tuple(events),
+                timed_out=timed_out,
+            )
+        if timed_out:
+            return SellerTaskSnapshot(
+                state="WORKING",
+                a2a_task_id=a2a_task_id,
+                timed_out=True,
+                error="a2a timeout: no task event from the seller in time",
+            )
+        if reply is not None:  # defensive: message-only answer
+            return SellerTaskSnapshot(
+                state="WORKING",
+                a2a_task_id=a2a_task_id,
+                events=tuple(events),
+            )
+        return SellerTaskSnapshot(
+            state="FAILED", a2a_task_id=a2a_task_id, error="seller returned an empty response"
         )
 
 

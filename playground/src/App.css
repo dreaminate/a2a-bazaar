@@ -298,6 +298,25 @@ button.danger:hover:not(:disabled) {
 .trade-actions {
   margin-top: 8px;
 }
+.trade-actions.answer {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.trade-actions.answer input {
+  flex: 1 1 160px;
+  font: inherit;
+  font-size: 13px;
+  color: #dfe4ee;
+  background: #10151f;
+  border: 1px solid #2c3648;
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+.trade-actions.answer input:focus {
+  outline: none;
+  border-color: #f5b544;
+}
 .kind {
   font-size: 11px;
   border-radius: 5px;

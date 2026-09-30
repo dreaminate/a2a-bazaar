@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.6.2 (2026-09-30)
+
+The INPUT_REQUIRED answer channel: buyers can now feed the seller the input
+it asked for, closing the loop that v0.6.1 opened (until now the only exits
+from an input_required trade were cancel and the TTL net).
+
+- `TaskConnector.resume_task` sends an A2A `message/send` bound to the
+  existing seller task id — same stream/wall semantics as `start_task`.
+- `POST /trades/tasks/{trade_id}/input` (owner-guarded like accept/reject):
+  only `input_required` trades are answerable (`409` otherwise). The trade
+  eagerly moves `input_required → working` and the returned snapshot
+  mirrors through the standard core: COMPLETED settles via the usual
+  acceptance gates, INPUT_REQUIRED parks again, a genuine seller failure
+  surfaces as a rejectable deliverable.
+- Failure discipline: a transport failure (`a2a:answer-failed`) or a
+  timeout with a webhook (`a2a:timeout-parked`) NEVER fails the trade —
+  the answer may not have landed, so the trade stays answerable, and
+  cancel/TTL remain available.
+- Playground: answer box on input_required trades ("Send answer");
+  README state-machine wording updated.
+
 ## v0.6.1 (2026-09-30)
 
 INPUT_REQUIRED mirroring: A2A's ask-for-input task state is now a real,

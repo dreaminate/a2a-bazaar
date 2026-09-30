@@ -61,9 +61,9 @@ flowchart LR
   mirrored into a strict market state machine:
   `submitted → working → (input_required ⇄ working) → completed →
   accepted/rejected`, no illegal jumps. Sellers may park a task in
-  `input_required` (mirrored verbatim, cancelable, TTL-covered — answering
-  it programmatically is future work). Stuck tasks always have a buyer
-  exit: any live state → `canceled` (refund).
+  `input_required`; the buyer answers via `POST /trades/tasks/{trade_id}/input`
+  (or the playground box) to resume the seller, or cancels — every live
+  state has a buyer exit (`canceled`, refund; TTL net included).
   Each trade records the seller's actual stream trace
   (`task:working → artifact → status:completed`).
 - **Delivery channels** — polling (`tasks/get`) AND A2A push notifications:

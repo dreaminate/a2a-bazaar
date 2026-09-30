@@ -58,6 +58,10 @@ class TaskConnector(Protocol):
 
     def cancel_task(self, endpoint_url: str, a2a_task_id: str) -> SellerTaskSnapshot: ...
 
+    def resume_task(
+        self, endpoint_url: str, a2a_task_id: str, payload: Any
+    ) -> SellerTaskSnapshot: ...
+
 
 class HttpxInvoker:
     """Legacy Phase 2 stand-in transport; kept for reference and local tests.
@@ -110,6 +114,12 @@ class FakeInvoker:
         default_factory=lambda: SellerTaskSnapshot(state="CANCELED")
     )
     cancel_calls: list[tuple[str, str]] = field(default_factory=list)
+    # Outcome of answering an INPUT_REQUIRED task; `resume_calls` records
+    # (endpoint, task_id) in call order.
+    task_resume: SellerTaskSnapshot = field(
+        default_factory=lambda: SellerTaskSnapshot(state="WORKING")
+    )
+    resume_calls: list[tuple[str, str]] = field(default_factory=list)
 
     def invoke_call(self, endpoint_url: str, payload: Any) -> InvocationResult:
         if self.result is not None:
@@ -129,3 +139,9 @@ class FakeInvoker:
     def cancel_task(self, endpoint_url: str, a2a_task_id: str) -> SellerTaskSnapshot:
         self.cancel_calls.append((endpoint_url, a2a_task_id))
         return self.task_cancel
+
+    def resume_task(
+        self, endpoint_url: str, a2a_task_id: str, payload: Any
+    ) -> SellerTaskSnapshot:
+        self.resume_calls.append((endpoint_url, a2a_task_id))
+        return self.task_resume

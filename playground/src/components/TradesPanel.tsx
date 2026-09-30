@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { Trade, TradeStatus } from "../types.ts";
 
 interface TradesPanelProps {
@@ -5,6 +6,7 @@ interface TradesPanelProps {
   onPoll: (trade: Trade) => void;
   onAccept: (trade: Trade) => void;
   onCancel: (trade: Trade) => void;
+  onAnswer: (trade: Trade, text: string) => void;
   busy: boolean;
 }
 
@@ -28,7 +30,47 @@ function resultPreview(trade: Trade): string {
   return text.length > 90 ? `${text.slice(0, 90)}…` : text;
 }
 
-export function TradesPanel({ trades, onPoll, onAccept, onCancel, busy }: TradesPanelProps) {
+function AnswerBox({
+  trade,
+  onAnswer,
+  busy,
+}: {
+  trade: Trade;
+  onAnswer: (trade: Trade, text: string) => void;
+  busy: boolean;
+}) {
+  const [text, setText] = useState("");
+  const send = () => {
+    if (!text.trim() || busy) return;
+    onAnswer(trade, text.trim());
+    setText("");
+  };
+  return (
+    <div className="trade-actions answer">
+      <input
+        value={text}
+        disabled={busy}
+        placeholder="answer the seller…"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") send();
+        }}
+      />
+      <button className="primary" disabled={busy || !text.trim()} onClick={send}>
+        Send answer
+      </button>
+    </div>
+  );
+}
+
+export function TradesPanel({
+  trades,
+  onPoll,
+  onAccept,
+  onCancel,
+  onAnswer,
+  busy,
+}: TradesPanelProps) {
   return (
     <section className="panel">
       <div className="panel-head">
@@ -85,6 +127,9 @@ export function TradesPanel({ trades, onPoll, onAccept, onCancel, busy }: Trades
                     Cancel &amp; refund
                   </button>
                 </div>
+              )}
+              {trade.kind === "task" && trade.status === "input_required" && (
+                <AnswerBox trade={trade} onAnswer={onAnswer} busy={busy} />
               )}
               {trade.kind === "task" && trade.status === "completed" && (
                 <div className="trade-actions">

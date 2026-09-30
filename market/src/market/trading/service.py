@@ -30,6 +30,7 @@ from market.trading.schemas import (
     CancelRequest,
     RejectRequest,
     TaskCreate,
+    TaskInputRequest,
     TradeView,
 )
 
@@ -589,6 +590,64 @@ def cancel_task(
     return _trade_view(trade)
 
 
+def answer_task_input(
+    session: Session,
+    trade_id: str,
+    request: TaskInputRequest,
+    connector: TaskConnector,
+    *,
+    now: datetime | None = None,
+) -> TradeView:
+    """Feed the buyer's answer to a seller task parked in input_required.
+
+    The message goes out as an A2A message bound to the existing seller task
+    id; the trade eagerly leaves input_required for working and the returned
+    snapshot mirrors through the standard core (COMPLETED settles via the
+    usual acceptance gates, INPUT_REQUIRED parks again, a transport failure
+    keeps the trade answerable — the answer never lands as a trade failure).
+    """
+    now = now or utcnow()
+    trade = _get_trade(session, trade_id)
+    _require_buyer(trade, request.buyer_ref)
+    if trade.kind != "task":
+        raise TradingError("not_a_task", f"trade '{trade_id}' is a {trade.kind}", 409)
+    if trade.status != "input_required":
+        raise TradingError(
+            "invalid_transition",
+            f"task '{trade_id}' is {trade.status}; only input_required tasks "
+            "can be answered",
+            409,
+        )
+    if not trade.seller_task_id or not trade.seller_endpoint:
+        raise TradingError(
+            "task_not_connected",
+            f"task '{trade_id}' has no seller-side A2A task to answer",
+            409,
+        )
+
+    snapshot = connector.resume_task(trade.seller_endpoint, trade.seller_task_id, request.input)
+    trade.updated_at = now
+    if snapshot.timed_out and trade.push_token_hash:
+        # The answer went out but the market's wall fired first: park and let
+        # the push webhook deliver whatever the seller does with the answer.
+        _transition(trade, "working")
+        _append_event(trade, "a2a:timeout-parked (awaiting push)")
+        return _trade_view(trade)
+    if snapshot.error and not snapshot.events:
+        # Transport/protocol failure — the answer never reached the seller's
+        # task. Stay in input_required: the buyer may retry, cancel, or let
+        # the TTL net decide. Never a trade failure.
+        _append_event(trade, f"a2a:answer-failed({snapshot.error})")
+        return _trade_view(trade)
+    _transition(trade, "working")
+    _append_event(trade, "a2a:answered")
+    _mirror_seller_state(
+        session, trade, snapshot.state, snapshot.result,
+        error=snapshot.error, now=now,
+    )
+    return _trade_view(trade)
+
+
 def _append_event(trade: Trade, event: str) -> None:
     events = json.loads(trade.events_json) if trade.events_json else []
     events.append(event)
@@ -729,6 +788,7 @@ def _trade_view(trade: Trade) -> TradeView:
 __all__ = [
     "TradingError",
     "accept_task",
+    "answer_task_input",
     "apply_push_notification",
     "cancel_task",
     "create_call",

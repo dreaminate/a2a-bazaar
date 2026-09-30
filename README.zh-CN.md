@@ -57,8 +57,9 @@ flowchart LR
 - **交易** —— 即时调用与异步任务走 A2A `message/stream`（SSE 流式），镜像进
   市场严格状态机：`submitted → working → (input_required ⇄ working) →
   completed → accepted/rejected`，禁止非法跳转。卖家可把任务停进
-  `input_required`（原样镜像、可取消、TTL 覆盖——程序化作答属后续工作）。
-  卡住的任务始终有买方出口：任一活态 → `canceled`（退款）。
+  `input_required`；买方经 `POST /trades/tasks/{trade_id}/input`（或
+  Playground 作答框）答复卖家使其继续，或直接取消——每个活态都有买方出口
+  （`canceled` 退款，含 TTL 兜底）。
   每笔交易记录卖方真实的流事件轨迹
   （`task:working → artifact → status:completed`）。
 - **交付通道** —— 轮询（`tasks/get`）与 A2A push-notification 并存：市场通过

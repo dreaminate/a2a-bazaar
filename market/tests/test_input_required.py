@@ -200,6 +200,170 @@ def test_cancel_from_input_required(app, client: TestClient) -> None:
     assert client.get("/ledger/verify").json()["ok"] is True
 
 
+# --- answering (v0.6.2) ---------------------------------------------------------
+
+
+def seed_trade_awaiting_input(client: TestClient, name: str = "answer-seller") -> dict:
+    listing = seed_task_listing(client, name)
+    trade = buy_task(client, listing)
+    client.app.state.invoker.task_polls = [
+        SellerTaskSnapshot(state="INPUT_REQUIRED", a2a_task_id="fake-task-1")
+    ]
+    resp = client.post(f"/trades/tasks/{trade['id']}/poll")
+    assert resp.json()["status"] == "input_required"
+    return trade
+
+
+def answer(client: TestClient, trade_id: str, **body) -> object:
+    return client.post(f"/trades/tasks/{trade_id}/input", json=body)
+
+
+def test_answer_resumes_and_delivers(client: TestClient) -> None:
+    trade = seed_trade_awaiting_input(client, "answer-done")
+    endpoint = "http://answer-done.test/"
+    client.app.state.invoker.task_resume = SellerTaskSnapshot(
+        state="COMPLETED", a2a_task_id="fake-task-1", result={"ok": True}
+    )
+    resp = answer(client, trade["id"], input="the missing value is 42")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "completed"
+    assert body["result"] == {"ok": True}
+    assert "a2a:answered" in body["a2a_events"]
+    # Funds stay held until the buyer accepts the delivered work.
+    assert client.app.state.invoker.resume_calls == [(endpoint, "fake-task-1")]
+    assert client.get("/ledger/verify").json()["ok"] is True
+
+
+def test_answer_back_to_working(client: TestClient) -> None:
+    trade = seed_trade_awaiting_input(client, "answer-work")
+    resp = answer(client, trade["id"], input="go on")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "working"
+
+
+def test_seller_asks_again_after_answer(client: TestClient) -> None:
+    trade = seed_trade_awaiting_input(client, "answer-again")
+    client.app.state.invoker.task_resume = SellerTaskSnapshot(
+        state="INPUT_REQUIRED", a2a_task_id="fake-task-1"
+    )
+    resp = answer(client, trade["id"], input="partial answer")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "input_required"
+
+
+def test_answer_transport_failure_keeps_trade_answerable(client: TestClient) -> None:
+    trade = seed_trade_awaiting_input(client, "answer-dead")
+    client.app.state.invoker.task_resume = SellerTaskSnapshot(
+        state="FAILED", a2a_task_id="fake-task-1", error="a2a error: connection refused"
+    )
+    resp = answer(client, trade["id"], buyer_ref="ir-buyer", input="hello?")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "input_required"  # NOT failed, NOT refunded
+    assert any(
+        e.startswith("a2a:answer-failed(") for e in body["a2a_events"]
+    ), body["a2a_events"]
+    # A retry can still land (the trade is alive and held).
+    client.app.state.invoker.task_resume = SellerTaskSnapshot(
+        state="WORKING", a2a_task_id="fake-task-1"
+    )
+    retry = answer(client, trade["id"], buyer_ref="ir-buyer", input="hello??")
+    assert retry.status_code == 200
+    assert retry.json()["status"] == "working"
+
+
+def test_answer_timeout_parks_with_push(app, client, monkeypatch) -> None:
+    from tests.test_push_notifications import make_task_with_token
+
+    listing = seed_task_listing(client, "answer-slow")
+    trade = make_task_with_token(client, monkeypatch, listing)
+    client.app.state.invoker.task_polls = [
+        SellerTaskSnapshot(state="INPUT_REQUIRED", a2a_task_id="fake-task-1")
+    ]
+    assert client.post(f"/trades/tasks/{trade['id']}/poll").json()["status"] == (
+        "input_required"
+    )
+    client.app.state.invoker.task_resume = SellerTaskSnapshot(
+        state="WORKING",
+        a2a_task_id="fake-task-1",
+        timed_out=True,
+        error="a2a timeout: answer sent but no seller event in time",
+    )
+    resp = answer(client, trade["id"], input="still here")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "working"
+    assert "a2a:timeout-parked (awaiting push)" in body["a2a_events"]
+
+
+def test_seller_failure_after_answer_is_rejectable(client: TestClient) -> None:
+    """A genuine seller-side FAILED after the answer surfaces as a
+    rejectable deliverable (refund), not as a vanished trade."""
+    trade = seed_trade_awaiting_input(client, "answer-fail")
+    client.app.state.invoker.task_resume = SellerTaskSnapshot(
+        state="FAILED", a2a_task_id="fake-task-1"
+    )
+    resp = answer(client, trade["id"], input="as requested")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "completed"
+    trade_id = trade["id"]
+    reject = client.post(f"/trades/tasks/{trade_id}/reject", json={})
+    assert reject.status_code == 200
+    assert reject.json()["status"] == "rejected"
+    assert client.get("/ledger/verify").json()["ok"] is True
+
+
+def test_answer_guards(client: TestClient) -> None:
+    trade = seed_trade_awaiting_input(client, "answer-guard")
+    # Only input_required tasks are answerable.
+    other = buy_task(client, seed_task_listing(client, "answer-guard2"), buyer="ir-buyer")
+    wrong_state = answer(client, other["id"], input="too early")
+    assert wrong_state.status_code == 409
+    assert error_code(wrong_state) == "invalid_transition"
+    # Calls are not answerable.
+    call_listing = client.post(
+        "/listings", json=make_payload(make_card(name="ac"), model="per_call", amount=5)
+    ).json()
+    call = client.post("/trades/calls", json={"listing_id": call_listing["id"]})
+    assert answer(client, call.json()["id"]).status_code == 409
+    assert error_code(answer(client, call.json()["id"])) == "not_a_task"
+    # Wrong buyer refused.
+    assert answer(client, trade["id"], buyer_ref="attacker").status_code == 403
+
+
+def test_claimed_buyer_answer_requires_token(client: TestClient) -> None:
+    registered = client.post("/buyers", json={"ref": "bob"})
+    assert registered.status_code == 201
+    token = registered.json()["api_token"]
+    auth = {"Authorization": f"Bearer {token}"}
+    listing = seed_task_listing(client, "answer-claimed")
+    resp = client.post(
+        "/trades/tasks",
+        json={"listing_id": listing, "buyer_ref": "bob"},
+        headers=auth,
+    )
+    assert resp.status_code == 201
+    trade = resp.json()
+    client.app.state.invoker.task_polls = [
+        SellerTaskSnapshot(state="INPUT_REQUIRED", a2a_task_id="fake-task-1")
+    ]
+    assert client.post(
+        f"/trades/tasks/{trade['id']}/poll", headers=auth
+    ).json()["status"] == "input_required"
+
+    bare = answer(client, trade["id"], input="no token")
+    assert bare.status_code == 401
+    assert error_code(bare) == "buyer_auth_required"
+    ok = client.post(
+        f"/trades/tasks/{trade['id']}/input",
+        json={"input": "with token"},
+        headers=auth,
+    )
+    assert ok.status_code == 200
+    assert ok.json()["status"] == "working"
+
+
 # --- TTL -------------------------------------------------------------------------
 
 

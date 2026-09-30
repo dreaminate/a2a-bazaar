@@ -375,6 +375,27 @@ export default function App() {
     [refresh, say],
   );
 
+  const manualAnswer = useCallback(
+    async (trade: Trade, text: string) => {
+      setBusy(true);
+      try {
+        const answered = await api.answer(trade.id, BUYER, text);
+        say(
+          answered.status === "input_required"
+            ? `Answered ${trade.id.slice(0, 8)} — the seller asks for more input.`
+            : `Answered ${trade.id.slice(0, 8)} — seller task now ${answered.status}.`,
+          "info",
+        );
+      } catch (err) {
+        say(`Answer error: ${err instanceof Error ? err.message : String(err)}`, "bad");
+      } finally {
+        await refresh();
+        setBusy(false);
+      }
+    },
+    [refresh, say],
+  );
+
   const createBudget = useCallback(
     async (form: {
       listingId: string | null;
@@ -666,6 +687,7 @@ export default function App() {
           onPoll={manualPoll}
           onAccept={manualAccept}
           onCancel={manualCancel}
+          onAnswer={manualAnswer}
           busy={busy}
         />
         <LedgerPanel entries={ledger} verify={verify} />

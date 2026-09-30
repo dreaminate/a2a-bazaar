@@ -39,6 +39,7 @@ from market.trading.schemas import (
     LedgerListResponse,
     RejectRequest,
     TaskCreate,
+    TaskInputRequest,
     TradeListResponse,
     TradeView,
     VerifyResponse,
@@ -251,12 +252,29 @@ def cancel(
 ) -> TradeView:
     """Buyer's escape hatch for a stuck task trade: refund, capacity back.
 
-    Allowed from `submitted`/`working` only (delivery has not happened). The
-    remote A2A cancel at the seller is best-effort — money state is decided
-    by the market regardless of the seller's fate.
+    Allowed from any live state (submitted/working/input_required — delivery
+    has not happened). The remote A2A cancel at the seller is best-effort —
+    money state is decided by the market regardless of the seller's fate.
     """
     guard_buyer(request, session, service.get_trade(session, trade_id).buyer_ref)
     return service.cancel_task(session, trade_id, payload, connector)
+
+
+@router.post("/trades/tasks/{trade_id}/input", response_model=TradeView)
+def answer_input(
+    trade_id: str,
+    payload: TaskInputRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+    connector: TaskConnector = Depends(get_connector),
+) -> TradeView:
+    """Answer a seller task parked in input_required.
+
+    The buyer's input goes to the seller as an A2A message bound to the
+    existing task; the trade resumes through the standard mirror core.
+    """
+    guard_buyer(request, session, service.get_trade(session, trade_id).buyer_ref)
+    return service.answer_task_input(session, trade_id, payload, connector)
 
 
 @router.get("/trades", response_model=TradeListResponse)
