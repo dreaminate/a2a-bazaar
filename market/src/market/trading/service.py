@@ -553,6 +553,17 @@ def cancel_task(
     _require_buyer(trade, request.buyer_ref)
     if trade.kind != "task":
         raise TradingError("not_a_task", f"trade '{trade_id}' is a {trade.kind}", 409)
+    # Terminal gate BEFORE the remote attempt: an already-delivered/decided
+    # trade must answer 409 without bothering the seller (a dead seller would
+    # otherwise stretch this 409 by the full timeout wall). `_transition`
+    # below remains the machine-level backstop for the push-completion race.
+    if trade.status not in ("submitted", "working"):
+        raise TradingError(
+            "invalid_transition",
+            f"task '{trade_id}' is already {trade.status}; only submitted or "
+            "working tasks are cancelable",
+            409,
+        )
     if trade.seller_task_id and trade.seller_endpoint:
         snapshot = connector.cancel_task(trade.seller_endpoint, trade.seller_task_id)
         if snapshot.error:

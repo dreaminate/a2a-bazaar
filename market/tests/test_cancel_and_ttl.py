@@ -142,6 +142,9 @@ def test_cancel_completed_trade_conflict(app, client: TestClient) -> None:
     resp = cancel(client, trade["id"])
     assert resp.status_code == 409
     assert error_code(resp) == "invalid_transition"
+    # The terminal gate precedes the remote attempt: no A2A cancel is sent
+    # for a trade the buyer can no longer cancel.
+    assert client.app.state.invoker.cancel_calls == []
 
 
 def test_cancel_twice_conflict(app, client: TestClient) -> None:
