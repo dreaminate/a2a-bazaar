@@ -19,7 +19,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from market.timeutil import utcnow
-from market.trading.models import LedgerEntry
+from market.trading.models import TERMINAL_STATUSES, LedgerEntry
 
 logger = logging.getLogger(__name__)
 
@@ -221,9 +221,7 @@ def verify_ledger(session: Session) -> VerifyReport:
             violations.append(f"trade {trade_id}: {len(refunds)} refunds")
         if settles and refunds:
             violations.append(f"trade {trade_id}: settled AND refunded")
-        if trade is not None and trade.status in (
-            "accepted", "rejected", "succeeded", "failed", "canceled",
-        ):
+        if trade is not None and trade.status in TERMINAL_STATUSES:
             escrow = account_balance(session, "escrow", trade_id)
             if escrow != 0:
                 violations.append(

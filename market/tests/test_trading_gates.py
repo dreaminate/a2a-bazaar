@@ -113,6 +113,31 @@ def test_strict_transition_table_enforced(app, client: TestClient) -> None:
         session.close()
 
 
+def test_transition_table_matches_declared_statuses() -> None:
+    """The transition table and the declared status tuples cannot drift.
+
+    Keys are exactly TASK_STATUSES, every target is a declared task status,
+    terminal rows are empty, and TERMINAL_STATUSES is the full set of those
+    rows (verify_ledger relies on it for the escrow-zero check).
+    """
+    from market.trading.models import (
+        CALL_STATUSES,
+        TASK_STATUSES,
+        TASK_TRANSITIONS,
+        TERMINAL_STATUSES,
+    )
+
+    assert set(TASK_TRANSITIONS) == set(TASK_STATUSES)
+    assert not set(TASK_STATUSES) & set(CALL_STATUSES)
+    for status, targets in TASK_TRANSITIONS.items():
+        assert targets <= set(TASK_STATUSES), (status, targets)
+    # TERMINAL_STATUSES spans both kinds: task terminals (empty rows in the
+    # table) plus every call status except the non-terminal `pending`.
+    task_terminals = {s for s, targets in TASK_TRANSITIONS.items() if not targets}
+    call_terminals = set(CALL_STATUSES) - {"pending"}
+    assert set(TERMINAL_STATUSES) == task_terminals | call_terminals
+
+
 def test_poll_rejected_on_call_trades(client: TestClient) -> None:
     listing = client.post("/listings", json=per_call()).json()
     trade = client.post("/trades/calls", json={"listing_id": listing["id"], "input": "x"})

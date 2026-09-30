@@ -21,16 +21,17 @@ from market.timeutil import utcnow
 
 # --- Trade lifecycle -------------------------------------------------------
 # call:  pending -> succeeded | failed            (terminal)
-# task:  submitted -> working -> (input_required -> working) -> completed
+# task:  submitted -> working -> completed
 #        completed -> accepted | rejected         (terminal)
 #        submitted | working -> canceled          (terminal, refund — the
 #        buyer's exit for tasks that will never deliver)
+# A2A INPUT_REQUIRED events are live-but-unmirrored: the mirror core leaves
+# the trade parked in `working` until a terminal event or the TTL net applies.
 
 CALL_STATUSES = ("pending", "succeeded", "failed")
 TASK_STATUSES = (
     "submitted",
     "working",
-    "input_required",
     "completed",
     "accepted",
     "rejected",
@@ -38,11 +39,11 @@ TASK_STATUSES = (
 )
 TERMINAL_STATUSES = ("succeeded", "failed", "accepted", "rejected", "canceled")
 
-# Allowed forward transitions; anything else is an invalid jump.
+# Allowed forward transitions; anything else is an invalid jump. Invariant
+# (tested): the keys are exactly TASK_STATUSES and every target is one too.
 TASK_TRANSITIONS: dict[str, set[str]] = {
     "submitted": {"working", "canceled"},
-    "working": {"input_required", "completed", "canceled"},
-    "input_required": {"working"},
+    "working": {"completed", "canceled"},
     "completed": {"accepted", "rejected"},
     "accepted": set(),
     "rejected": set(),
