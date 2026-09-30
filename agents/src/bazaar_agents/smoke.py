@@ -82,7 +82,13 @@ async def run(market: str) -> None:
         if listings.get("total", 0) < EXPECTED_SELLERS:
             fail("listings", f"expected >= {EXPECTED_SELLERS} listings, got {listings['total']}")
         per_call = [v for v in listings["items"] if v["pricing"]["model"] == "per_call"]
-        per_task = [v for v in listings["items"] if v["pricing"]["model"] == "per_task"]
+        # Exclude the smoke-profile hung fixture: it would otherwise be a
+        # valid price_asc tie/win for per_task[0] and stall the main loop.
+        per_task = [
+            v
+            for v in listings["items"]
+            if v["pricing"]["model"] == "per_task" and v["agent_name"] != "hung-summarizer"
+        ]
         if not per_call or not per_task:
             fail("listings", "need at least one per_call and one per_task listing")
         cheapest_call, task_pick = per_call[0], per_task[0]
@@ -283,6 +289,54 @@ async def run(market: str) -> None:
             f"{cheapest_call['agent_name']} counted {words} words "
             f"({task_price}+{call_price} BAZ)"
         )
+
+        # --- v0.6: buyer cancel escapes a stuck task (refund + remote A2A
+        # cancel). The hung fixture stalls 60s in WORKING; the market parks
+        # the trade at its 15s seller timeout, and the buyer cancels instead
+        # of waiting — money back, capacity free, seller told to stop.
+        hung = None
+        for _ in range(30):  # seeder-hung lands its listing a beat later
+            items = (await http.get(f"{market}/listings")).json()["items"]
+            hung = next(
+                (v for v in items if v["agent_name"] == "hung-summarizer"), None
+            )
+            if hung is not None:
+                break
+            await asyncio.sleep(1.0)
+        if hung is None:
+            fail("hung seller", "hung-summarizer listing never appeared")
+        before_cancel = (await http.get(f"{market}/accounts/{buyer}")).json()["balance"]
+        stuck = await http.post(
+            f"{market}/trades/tasks",
+            json={
+                "listing_id": hung["id"],
+                "buyer_ref": buyer,
+                "input": "The seller stalls for 60s; the buyer cancels instead of waiting.",
+            },
+        )
+        if stuck.status_code != 201 or stuck.json()["status"] not in ("submitted", "working"):
+            fail("stuck task buy", f"{stuck.status_code} {stuck.text}")
+        stuck_id = stuck.json()["id"]
+        canceled = await http.post(
+            f"{market}/trades/tasks/{stuck_id}/cancel",
+            json={"buyer_ref": buyer, "reason": "smoke: seller hung"},
+        )
+        if canceled.status_code != 200 or canceled.json()["status"] != "canceled":
+            fail("cancel", f"{canceled.status_code} {canceled.text}")
+        if canceled.json()["reject_reason"] != "smoke: seller hung":
+            fail("cancel reason", str(canceled.json()["reject_reason"]))
+        if "a2a:cancel-sent" not in canceled.json()["a2a_events"]:
+            fail(
+                "remote cancel",
+                f"expected a2a:cancel-sent, got {canceled.json()['a2a_events']}",
+            )
+        after_cancel = (await http.get(f"{market}/accounts/{buyer}")).json()["balance"]
+        if after_cancel != before_cancel:
+            fail(
+                "cancel refund",
+                f"balance {after_cancel} != {before_cancel} (escrow did not refund)",
+            )
+        print("  cancel: stuck task canceled, remote cancel delivered, escrow refunded")
 
         verify2 = (await http.get(f"{market}/ledger/verify")).json()
         if not verify2["ok"]:

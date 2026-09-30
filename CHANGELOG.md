@@ -32,7 +32,11 @@ that ends in refund — never auto-pay; that is the shape shipped here.
   terminal set; `budget_committed_baz` releases canceled trades' capacity.
 - Orchestrating buyer agent cancels on give-up (poll budget exhausted, not
   transient transport errors), so pipelines never strand escrow.
-- Playground: "Cancel & refund" button on submitted/working task trades,
+- Compose smoke asserts the escape end to end: a smoke-profile-only
+  `hung-summarizer` seller (`--task-delay-ms 60000`) parks its trade at the
+  market's seller timeout, the smoke cancels it, and asserts
+  `a2a:cancel-sent` (remote cancel delivered) plus the buyer's refund.
+  Playground: "Cancel & refund" button on submitted/working task trades,
   `canceled · refunded` status with reason line.
 - **Fixed (pre-existing, found live):** the connector's hard timeout wall
   (`asyncio.wait_for`) cancelled `_send` with `CancelledError`, bypassing its

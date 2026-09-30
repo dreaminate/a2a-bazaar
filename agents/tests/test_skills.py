@@ -10,9 +10,9 @@ from bazaar_agents.skills import SELLER_BY_KEY, SELLERS, run_skill
 def test_sellers_cover_both_pricing_models() -> None:
     models = {s.pricing_model for s in SELLERS}
     assert models == {"per_call", "per_task"}
-    # Five key-free scripted sellers plus the optional llm-writer (which is
-    # itself key-free until BAZAAR_LLM_API_KEY is set).
-    assert len(SELLERS) == 6
+    # Five key-free scripted sellers, the smoke-only hung-summarizer fixture,
+    # plus the optional llm-writer (key-free until BAZAAR_LLM_API_KEY is set).
+    assert len(SELLERS) == 7
     assert all(s.price_baz > 0 for s in SELLERS)
 
 

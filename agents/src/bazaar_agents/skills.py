@@ -191,6 +191,21 @@ SELLERS: tuple[SellerSpec, ...] = (
         fn=summarize,
     ),
     SellerSpec(
+        key="hung-summarizer",
+        name="hung-summarizer",
+        description=(
+            "Summarization twin that stalls in WORKING for its configured delay — "
+            "smoke-profile-only fixture exercising the cancel & TTL escape paths"
+        ),
+        skill_id="summarize",
+        skill_name="Summarize",
+        skill_description="Same extractive summary as text-summarizer",
+        tags=("text", "nlp", "smoke-fixture"),
+        pricing_model="per_task",
+        price_baz=7,
+        fn=summarize,
+    ),
+    SellerSpec(
         key="llm-writer",
         name="llm-writer",
         description=(

@@ -55,6 +55,13 @@ services:
       BAZAAR_LLM_MODEL: "${BAZAAR_LLM_MODEL:-gpt-4o-mini}"
     command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "llm-writer", "--port", "9006", "--public-url", "http://seller-llm-writer:9006/"]
 
+  # Smoke-profile fixture: stalls in WORKING for 60s so the smoke can assert
+  # the buyer-cancel escape (refund + remote A2A cancel) end to end.
+  seller-hung:
+    <<: *agents-build
+    profiles: ["smoke"]
+    command: ["uv", "run", "python", "-m", "bazaar_agents.seller", "--spec", "hung-summarizer", "--port", "9007", "--public-url", "http://seller-hung:9007/", "--task-delay-ms", "60000"]
+
   seeder:
     <<: *agents-build
     command: ["uv", "run", "python", "-m", "bazaar_agents.seed", "--market", "http://market:8000", "--seller", "word-counter=http://seller-word-counter:9001/", "--seller", "json-formatter=http://seller-json-formatter:9002/", "--seller", "regex-tester=http://seller-regex-tester:9003/", "--seller", "csv-analyzer=http://seller-csv-analyzer:9004/", "--seller", "text-summarizer=http://seller-text-summarizer:9005/"]
@@ -76,6 +83,15 @@ services:
       - seller-llm-writer
     restart: "no"
 
+  seeder-hung:
+    <<: *agents-build
+    profiles: ["smoke"]
+    command: ["uv", "run", "python", "-m", "bazaar_agents.seed", "--market", "http://market:8000", "--seller", "hung-summarizer=http://seller-hung:9007/"]
+    depends_on:
+      - market
+      - seller-hung
+    restart: "no"
+
   playground:
     build:
       context: ../playground
@@ -91,4 +107,5 @@ services:
     depends_on:
       - market
       - seeder
+      - seeder-hung
     restart: "no"
