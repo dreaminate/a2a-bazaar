@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.6.3 (2026-09-30)
+
+Durable responses + deterministic smoke CI (both found via CI-flake triage
+after three intermittent `compose smoke (postgres)` failures).
+
+- **Durability contract fixed:** responses now imply their writes are
+  committed. A FastAPI yield-dependency commits only AFTER the response is
+  sent, so a fast client could act on a 201 whose row was not yet durable —
+  observed live as `buyer auth: missing token: expected 401, got 201`
+  (register → immediate probe read a pre-commit snapshot). New
+  `DurableSessionMiddleware` owns one session per request and commits before
+  the response leaves the server; `get_session` dependencies (trading and
+  registry) now hand out that session. Handled errors still commit what the
+  request wrote; escaping exceptions roll back — identical semantics,
+  correct side of the response.
+- **Smoke CI no longer races itself:** the workflow now starts the whole
+  stack INCLUDING the smoke-profile fixtures up front
+  (`up --build -d market seeder seller-hung seller-ask seeder-fixtures`) and
+  runs the smoke with `run --build --rm --no-deps` — a bare `compose run`
+  recreates the running dependencies mid-assertions (observed: market
+  recreated under the smoke), and `--build` keeps the smoke image from ever
+  going stale against the code under test.
+
 ## v0.6.2 (2026-09-30)
 
 The INPUT_REQUIRED answer channel: buyers can now feed the seller the input

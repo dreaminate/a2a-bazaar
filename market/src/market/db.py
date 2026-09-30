@@ -77,3 +77,35 @@ class SessionFactory:
     def open(self) -> Session:
         """Direct session handle for scripts and tests."""
         return self._factory()
+
+
+class DurableSessionMiddleware:
+    """One DB session per request, COMMITTED BEFORE the response is sent.
+
+    A yield-dependency commits only after the response has gone out, so a
+    fast client could act on a 201 whose row was not yet durable (observed
+    as a CI flake: register -> immediate auth probe read a pre-commit
+    snapshot). With this middleware, a response implies its writes are
+    committed. Handled HTTP errors (4xx/5xx responses) still commit whatever
+    the request wrote; only escaping exceptions roll back — the same
+    semantics the yield-dependency had, on the right side of the response.
+    """
+
+    def __init__(self, app, sessions: SessionFactory) -> None:
+        self.app = app
+        self._sessions = sessions
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":  # lifespan & friends: no session needed
+            await self.app(scope, receive, send)
+            return
+        session = self._sessions.open()
+        scope.setdefault("state", {})["db_session"] = session
+        try:
+            await self.app(scope, receive, send)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()

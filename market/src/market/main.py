@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from market import __version__
 from market.config import Settings, get_settings
 from market.db import (
+    DurableSessionMiddleware,
     SessionFactory,
     add_missing_sqlite_columns,
     create_all,
@@ -64,6 +65,10 @@ def create_app(
     app.state.engine = engine
     app.state.settings = settings
     app.state.session = SessionFactory(make_session_factory(engine))
+    # Responses imply durability: commit the request's session BEFORE the
+    # response goes out (a yield-dependency commits after — too late for a
+    # client that immediately acts on the 201 it just received).
+    app.add_middleware(DurableSessionMiddleware, sessions=app.state.session)
     app.state.prober = prober or HttpxEndpointProber(settings.probe_timeout_seconds)
     app.state.invoker = invoker or A2AConnector(
         timeout_seconds=settings.seller_timeout_seconds

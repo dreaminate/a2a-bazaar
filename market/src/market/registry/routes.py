@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -29,9 +27,10 @@ from market.registry.service import heartbeat as heartbeat_listing
 router = APIRouter()
 
 
-def get_session(request: Request) -> Iterator[Session]:
-    """Yield a session from the app's session factory (commit on success)."""
-    yield from request.app.state.session()
+def get_session(request: Request) -> Session:
+    """The request's DB session, owned and committed by the durable-session
+    middleware (commit lands before the response is sent)."""
+    return request.state.db_session
 
 
 def get_prober(request: Request) -> EndpointProber:

@@ -65,13 +65,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Start everything EXCEPT the one-shot smoke itself (naming the
+      # smoke-profile services activates their profile). `run --build
+      # --no-deps` then executes the CURRENT smoke code against a stack that
+      # is never recreated mid-run (a bare `run` recreates dependencies and
+      # raced the assertions flakily).
       - name: Build and start the full stack
-        run: docker compose -f deploy/docker-compose.yml up --build -d
-      - name: Run the smoke assertions (full trade loop, auth, budgets, orchestration)
-        run: docker compose -f deploy/docker-compose.yml run --rm smoke
+        run: >
+          docker compose -f deploy/docker-compose.yml
+          up --build -d market seeder seller-hung seller-ask seeder-fixtures
+      - name: Run the smoke assertions (full trade loop, auth, budgets, orchestration, cancel, answer loop)
+        run: >
+          docker compose -f deploy/docker-compose.yml
+          run --build --rm --no-deps smoke
       - name: Teardown
         if: always()
-        run: docker compose -f deploy/docker-compose.yml down -v
+        run: >
+          docker compose -f deploy/docker-compose.yml --profile smoke down -v
 
   compose-smoke-postgres:
     name: compose smoke (postgres)
@@ -81,13 +91,15 @@ jobs:
       - name: Build and start the stack on PostgreSQL
         run: >
           docker compose -f deploy/docker-compose.yml
-          -f deploy/docker-compose.postgres.yml up --build -d
+          -f deploy/docker-compose.postgres.yml
+          up --build -d market seeder seller-hung seller-ask seeder-fixtures
       - name: Run the smoke assertions against the Postgres-backed market
         run: >
           docker compose -f deploy/docker-compose.yml
-          -f deploy/docker-compose.postgres.yml run --rm smoke
+          -f deploy/docker-compose.postgres.yml
+          run --build --rm --no-deps smoke
       - name: Teardown
         if: always()
         run: >
           docker compose -f deploy/docker-compose.yml
-          -f deploy/docker-compose.postgres.yml down -v
+          -f deploy/docker-compose.postgres.yml --profile smoke down -v

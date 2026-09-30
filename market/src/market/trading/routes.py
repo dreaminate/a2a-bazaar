@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -49,8 +48,10 @@ from market.trading.service import TradingError
 router = APIRouter()
 
 
-def get_session(request: Request) -> Iterator[Session]:
-    yield from request.app.state.session()
+def get_session(request: Request) -> Session:
+    """The request's DB session, owned and committed by the durable-session
+    middleware (commit lands before the response is sent)."""
+    return request.state.db_session
 
 
 def get_invoker(request: Request) -> AgentInvoker:
