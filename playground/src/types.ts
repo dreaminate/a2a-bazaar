@@ -35,6 +35,7 @@ export type TradeStatus =
   | "pending"
   | "submitted"
   | "working"
+  | "input_required"
   | "completed"
   | "succeeded"
   | "failed"

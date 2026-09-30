@@ -23,15 +23,19 @@ from market.timeutil import utcnow
 # call:  pending -> succeeded | failed            (terminal)
 # task:  submitted -> working -> completed
 #        completed -> accepted | rejected         (terminal)
-#        submitted | working -> canceled          (terminal, refund — the
-#        buyer's exit for tasks that will never deliver)
-# A2A INPUT_REQUIRED events are live-but-unmirrored: the mirror core leaves
-# the trade parked in `working` until a terminal event or the TTL net applies.
+#        submitted | working | input_required -> canceled   (terminal, refund
+#        — the buyer's exit for tasks that will never deliver)
+# INPUT_REQUIRED is mirrored verbatim from the A2A task state: the seller
+# asked for input the market cannot answer programmatically, so the trade
+# parks there (visible, cancelable, TTL-covered). The seller may resume
+# (WORKING), finish on its own (completed — incl. failed/canceled seller
+# states surfacing as rejectable deliverables), or be canceled by the buyer.
 
 CALL_STATUSES = ("pending", "succeeded", "failed")
 TASK_STATUSES = (
     "submitted",
     "working",
+    "input_required",
     "completed",
     "accepted",
     "rejected",
@@ -43,7 +47,8 @@ TERMINAL_STATUSES = ("succeeded", "failed", "accepted", "rejected", "canceled")
 # (tested): the keys are exactly TASK_STATUSES and every target is one too.
 TASK_TRANSITIONS: dict[str, set[str]] = {
     "submitted": {"working", "canceled"},
-    "working": {"completed", "canceled"},
+    "working": {"completed", "canceled", "input_required"},
+    "input_required": {"working", "completed", "canceled"},
     "completed": {"accepted", "rejected"},
     "accepted": set(),
     "rejected": set(),

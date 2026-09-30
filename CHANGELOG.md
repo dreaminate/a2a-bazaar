@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.6.1 (2026-09-30)
+
+INPUT_REQUIRED mirroring: A2A's ask-for-input task state is now a real,
+reversible part of the market state machine (it was declared-but-unreachable
+before v0.6.0 removed it; v0.6.1 brings it back properly).
+
+- `_mirror_seller_state` maps `INPUT_REQUIRED` verbatim: `working →
+  input_required` (and `submitted → working → input_required` on the first
+  event). A later `WORKING` resumes (`input_required → working`), and the
+  seller finishing on its own lands via the new `input_required →
+  completed` edge (covers poll snapshots that skip the intermediate
+  WORKING, and seller-side CANCELED/FAILED surfacing as rejectable
+  deliverables). Duplicate INPUT_REQUIRED pushes are idempotent.
+- The parked trade is cancelable (remote A2A cancel + refund, like
+  submitted/working) and TTL-covered — the market cannot answer the seller
+  programmatically yet, so cancel/TTL are the escapes. Accept/reject stay
+  refused (`409`) until delivery.
+- Playground: `input_required` status chip ("seller needs input · funds
+  held") with poll + cancel buttons.
+- Also in this release window: self-review fix — the cancel endpoint's
+  terminal gate now precedes the remote A2A cancel (a 409 for a
+  delivered/decided trade no longer pings the seller); dead status
+  declarations cleaned up (`TERMINAL_STATUSES` wired into
+  `verify_ledger`, transition-table consistency test added).
+
 ## v0.6.0 (2026-09-30)
 
 Buyer cancel + TTL escape for stuck task trades (sandbox finding #5:

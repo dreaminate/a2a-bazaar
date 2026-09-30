@@ -12,6 +12,7 @@ const STATUS_LABEL: Record<TradeStatus, { label: string; tone: string }> = {
   pending: { label: "pending", tone: "warn" },
   submitted: { label: "submitted · funds held", tone: "warn" },
   working: { label: "working", tone: "info" },
+  input_required: { label: "seller needs input · funds held", tone: "warn" },
   completed: { label: "delivered · awaiting acceptance", tone: "info" },
   succeeded: { label: "succeeded · settled", tone: "ok" },
   accepted: { label: "accepted · settled", tone: "ok" },
@@ -67,7 +68,10 @@ export function TradesPanel({ trades, onPoll, onAccept, onCancel, busy }: Trades
                 trade.reject_reason && (
                   <div className="trade-meta">reason · {trade.reject_reason}</div>
                 )}
-              {trade.kind === "task" && (trade.status === "submitted" || trade.status === "working") && (
+              {trade.kind === "task" &&
+                (trade.status === "submitted" ||
+                  trade.status === "working" ||
+                  trade.status === "input_required") && (
                 <div className="trade-actions">
                   <button disabled={busy} onClick={() => onPoll(trade)} title="Push usually delivers; polling is the manual fallback">
                     Poll seller

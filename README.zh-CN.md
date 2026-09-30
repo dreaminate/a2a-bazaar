@@ -55,9 +55,11 @@ flowchart LR
 - **注册台** —— 卖方注册真实 A2A AgentCard；准入门拒绝坏卡：schema 违规、缺
   skills、端点不可达、重复挂牌。
 - **交易** —— 即时调用与异步任务走 A2A `message/stream`（SSE 流式），镜像进
-  市场严格状态机：`submitted → working → completed → accepted/rejected`，
-  禁止非法跳转；卡住的任务有买方出口：`submitted/working → canceled`
-  （退款）。每笔交易记录卖方真实的流事件轨迹
+  市场严格状态机：`submitted → working → (input_required ⇄ working) →
+  completed → accepted/rejected`，禁止非法跳转。卖家可把任务停进
+  `input_required`（原样镜像、可取消、TTL 覆盖——程序化作答属后续工作）。
+  卡住的任务始终有买方出口：任一活态 → `canceled`（退款）。
+  每笔交易记录卖方真实的流事件轨迹
   （`task:working → artifact → status:completed`）。
 - **交付通道** —— 轮询（`tasks/get`）与 A2A push-notification 并存：市场通过
   标准 A2A 配置为每笔任务注册 webhook（一次性 token，仅存摘要）；卖家把任务

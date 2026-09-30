@@ -59,8 +59,11 @@ flowchart LR
   schema violations, missing skills, unreachable endpoints, and duplicates.
 - **Trading** — instant calls and async tasks over A2A `message/stream` (SSE),
   mirrored into a strict market state machine:
-  `submitted → working → completed → accepted/rejected`, no illegal jumps.
-  Stuck tasks have a buyer exit: `submitted/working → canceled` (refund).
+  `submitted → working → (input_required ⇄ working) → completed →
+  accepted/rejected`, no illegal jumps. Sellers may park a task in
+  `input_required` (mirrored verbatim, cancelable, TTL-covered — answering
+  it programmatically is future work). Stuck tasks always have a buyer
+  exit: any live state → `canceled` (refund).
   Each trade records the seller's actual stream trace
   (`task:working → artifact → status:completed`).
 - **Delivery channels** — polling (`tasks/get`) AND A2A push notifications:

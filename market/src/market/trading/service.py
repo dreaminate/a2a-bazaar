@@ -303,6 +303,9 @@ def create_task(
         trade.status = "completed"
         trade.result_json = _dump(snapshot.result)
         _maybe_auto_accept(session, trade, now=now)
+    elif snapshot.state == "INPUT_REQUIRED" and trade.status in ("submitted", "working"):
+        _transition(trade, "working")
+        _transition(trade, "input_required")
     elif snapshot.state == "WORKING":
         _transition(trade, "working")
     # SUBMITTED (or any other live state): the trade stays parked as
@@ -338,7 +341,14 @@ def _mirror_seller_state(
             # Seller-side failure surfaces as a deliverable the buyer can reject
             # (refund) rather than silently vanishing funds.
             trade.result_json = _dump({"seller_status": state, "detail": error})
-    elif state == "WORKING" and trade.status == "submitted":
+    elif state == "INPUT_REQUIRED" and trade.status in ("submitted", "working"):
+        # Mirror the seller's ask-for-input verbatim: visible to the buyer,
+        # cancelable, TTL-covered. The market cannot answer it programmatically
+        # (yet), so the trade parks until the seller moves on.
+        if trade.status == "submitted":
+            _transition(trade, "working")
+        _transition(trade, "input_required")
+    elif state == "WORKING" and trade.status in ("submitted", "input_required"):
         _transition(trade, "working")
 
 
@@ -542,11 +552,12 @@ def cancel_task(
     """Buyer's exit for a task that will never deliver: refund + capacity back.
 
     The interactive half of the stranded-escrow fix (the TTL expiry in
-    `_expire_stale` is the automatic half). Only `submitted`/`working` trades
-    are cancelable — once the seller delivered, accept/reject is the
-    adjudication path. The remote A2A cancel is BEST-EFFORT: the money state
-    is decided here regardless of what the seller answers (or whether it is
-    even reachable); its outcome is only recorded in the event trace.
+    `_expire_stale` is the automatic half). Only live trades (submitted/
+    working/input_required) are cancelable — once the seller delivered,
+    accept/reject is the adjudication path. The remote A2A cancel is
+    BEST-EFFORT: the money state is decided here regardless of what the
+    seller answers (or whether it is even reachable); its outcome is only
+    recorded in the event trace.
     """
     now = now or utcnow()
     trade = _get_trade(session, trade_id)
@@ -557,11 +568,11 @@ def cancel_task(
     # trade must answer 409 without bothering the seller (a dead seller would
     # otherwise stretch this 409 by the full timeout wall). `_transition`
     # below remains the machine-level backstop for the push-completion race.
-    if trade.status not in ("submitted", "working"):
+    if trade.status not in ("submitted", "working", "input_required"):
         raise TradingError(
             "invalid_transition",
-            f"task '{trade_id}' is already {trade.status}; only submitted or "
-            "working tasks are cancelable",
+            f"task '{trade_id}' is already {trade.status}; only live tasks "
+            "(submitted, working, input_required) are cancelable",
             409,
         )
     if trade.seller_task_id and trade.seller_endpoint:
@@ -587,7 +598,8 @@ def _append_event(trade: Trade, event: str) -> None:
 def _expire_stale(
     session: Session, trade: Trade, *, now: datetime, ttl_seconds: int
 ) -> bool:
-    """TTL safety net: expire task trades parked too long in submitted/working.
+    """TTL safety net: expire task trades parked too long in submitted/
+    working/input_required.
 
     Lazy expiry on read (wired into get/list/poll/push) — the getter side
     effect is deliberate: no scheduler thread, works under TestClient, and
@@ -596,7 +608,7 @@ def _expire_stale(
     full refund, so escrow can never strand forever even when nobody cancels
     by hand. Returns True when this call expired the trade.
     """
-    if ttl_seconds <= 0 or trade.status not in ("submitted", "working"):
+    if ttl_seconds <= 0 or trade.status not in ("submitted", "working", "input_required"):
         return False
     if (now - as_utc(trade.updated_at)).total_seconds() <= ttl_seconds:
         return False
